@@ -1,5 +1,6 @@
 import { icon, LOGO } from './icons.js';
-import { db, uid, saveRecitation, deleteRecitation, getBlob, getSetting, setSetting, storageInfo, requestPersist } from './db.js';
+import { db, uid, getSetting, setSetting, storageInfo, requestPersist } from './db.js';
+import * as cloud from './cloud.js';
 import { loadQuran, SURAH_NAMES, arNum, ayahCount } from './quran.js';
 import { coverSVG, avatarSVG, hashCode } from './cover.js';
 import { player, drawWave, bindSeek } from './player.js';
@@ -34,27 +35,48 @@ const reciterName = (id) => S.reciters.find((r) => r.id === id)?.name || 'قار
 
 // ——— الأغلفة ———
 const coverUrls = new Map();
+const coverKey = (rec) => rec.files?.cover ? rec.id + ':' + rec.files.cover.v : null;
 async function ensureCoverUrl(rec) {
-  if (!rec.hasCover) return null;
-  if (coverUrls.has(rec.id)) return coverUrls.get(rec.id);
-  const b = await getBlob(rec.id + ':cover');
-  if (!b) return null;
-  const u = URL.createObjectURL(b);
-  coverUrls.set(rec.id, u);
-  return u;
+  const k = coverKey(rec);
+  if (!k) return null;
+  if (coverUrls.has(k)) return coverUrls.get(k);
+  try {
+    const b = await cloud.getFile(rec, 'cover');
+    if (!b) return null;
+    const u = URL.createObjectURL(b);
+    coverUrls.set(k, u);
+    return u;
+  } catch { return null; }
 }
 function coverHTML(rec) {
-  if (rec.hasCover && coverUrls.has(rec.id)) return `<img src="${coverUrls.get(rec.id)}" alt="">`;
+  const k = coverKey(rec);
+  if (k && coverUrls.has(k)) return `<img src="${coverUrls.get(k)}" alt="">`;
   const sub = rec.ranges?.find((r) => r.s !== 1) || rec.ranges?.[0];
   const subtitle = sub ? (sub.a1 === 1 && sub.a2 === ayahCount(sub.s) ? 'كاملة' : `الآيات ${arNum(sub.a1)}–${arNum(sub.a2)}`) : '';
   return coverSVG({ surah: rec.primarySurah, subtitle, palette: rec.palette, seed: hashCode(rec.id) });
 }
-async function preloadCovers(list) { await Promise.all(list.filter((r) => r.hasCover).map(ensureCoverUrl)); }
+async function preloadCovers(list) { await Promise.all(list.filter((r) => r.files?.cover).map(ensureCoverUrl)); }
 
 // ——— البيانات ———
-async function loadAll() {
-  S.reciters = (await db.all('reciters')).sort((a, b) => a.name.localeCompare(b.name, 'ar'));
-  S.recs = await db.all('recitations');
+const sortReciters = () => S.reciters.sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+function applyLists(l) { S.reciters = l.reciters || []; S.recs = l.recs || []; sortReciters(); }
+// السحابة هي المصدر: نعرض النسخة المؤقتة فوراً ثم نستبدلها بأحدث نسخة من الخادم
+S.sync = { state: 'idle', error: null, at: 0 };
+async function refreshFromCloud({ rerender = true } = {}) {
+  if (!cloud.user) return;
+  S.sync = { ...S.sync, state: 'loading', error: null };
+  updateSyncBadge();
+  try {
+    applyLists(await cloud.fetchAll());
+    S.sync = { state: 'ok', error: null, at: Date.now() };
+  } catch (err) {
+    S.sync = { ...S.sync, state: 'error', error: cloud.errText(err) };
+    toast('تعذّر جلب البيانات من السحابة: ' + cloud.errText(err), true);
+  }
+  updateSyncBadge();
+  if (rerender && !modalState && !(job && job.status === 'running' && location.hash.startsWith('#/upload'))) route(false);
+}
+async function loadSettings() {
   const st = await getSetting('settings');
   if (st) S.settings = { ...S.settings, ...st, defaultOpts: { ...DEFAULT_OPTS, ...(st.defaultOpts || {}) } };
   S.settings.onResolved = () => saveSettings();
@@ -63,7 +85,7 @@ const saveSettings = () => { const { onResolved, ...st } = S.settings; return se
 async function ensureReciter(name) {
   name = name.trim();
   let r = S.reciters.find((x) => normAr(x.name) === normAr(name));
-  if (!r) { r = { id: uid(), name, createdAt: Date.now() }; await db.put('reciters', r); S.reciters.push(r); S.reciters.sort((a, b) => a.name.localeCompare(b.name, 'ar')); }
+  if (!r) { r = { id: uid(), name, createdAt: Date.now() }; await cloud.upsertReciter(r); S.reciters.push(r); sortReciters(); }
   return r;
 }
 const mushafSort = (a, b) => (a.sortKey ?? 1e9) - (b.sortKey ?? 1e9) || a.createdAt - b.createdAt;
@@ -82,17 +104,85 @@ function renderNav() {
   $('#nav').innerHTML = NAV.map(([p, ic, t, c]) => `<a href="${p}" class="${active(p) ? 'active' : ''} ${c || ''}">${icon(ic, 18)}<span>${t}</span></a>`).join('');
   $('#bottomnav').innerHTML = NAV.map(([p, ic, t, c]) => `<a href="${p}" class="${active(p) ? 'active' : ''} ${c || ''}">${icon(ic, 22)}<span>${t}</span></a>`).join('');
 }
-function route() {
+function route(scroll = true) {
   const h = location.hash || '#/';
   renderNav();
-  window.scrollTo(0, 0);
+  if (scroll !== false) window.scrollTo(0, 0);
+  $('.nav').classList.toggle('hidden', !cloud.user);
+  $('#bottomnav').classList.toggle('hidden', !cloud.user);
+  document.body.classList.toggle('no-nav', !cloud.user);
+  if (!cloud.isConfigured()) return viewSetup();
+  if (!cloud.user) return viewAuth();
   if (h.startsWith('#/reciters')) return viewReciters();
   if (h.startsWith('#/reciter/')) return viewReciter(decodeURIComponent(h.split('/')[2]));
   if (h.startsWith('#/upload')) return viewUpload();
   if (h.startsWith('#/settings')) return viewSettings();
   return viewArchive();
 }
-window.addEventListener('hashchange', route);
+window.addEventListener('hashchange', () => route());
+
+// ——— حالة المزامنة في الرأس ———
+function updateSyncBadge() {
+  const b = $('#syncBadge'); if (!b) return;
+  if (!cloud.user) { b.innerHTML = ''; return; }
+  const st = S.sync.state;
+  b.className = 'sync-badge ' + st;
+  b.title = st === 'error' ? S.sync.error : st === 'loading' ? 'جارٍ المزامنة…' : 'متزامن مع السحابة';
+  b.innerHTML = icon(st === 'error' ? 'alert' : 'cloud', 18) + `<span>${st === 'loading' ? 'مزامنة…' : st === 'error' ? 'خطأ في المزامنة' : 'متزامن'}</span>`;
+  b.onclick = () => refreshFromCloud();
+}
+
+// ——— إعداد الاتصال السحابي ———
+function viewSetup() {
+  const c = cloud.getConfig();
+  view.innerHTML = `<div class="auth-wrap fade-in"><div class="panel auth-card">
+    <div class="auth-logo">${LOGO}</div><h1>ربط محراب بالسحابة</h1>
+    <p class="hint">تُحفظ التلاوات في حسابك على Supabase لتظهر على كل أجهزتك. أدخل بيانات مشروعك (من Project Settings ثم API).</p>
+    <div class="stack">
+      <label class="field"><span>Project URL</span><input class="input" id="sbUrl" dir="ltr" placeholder="https://xxxx.supabase.co" value="${esc(c.url)}"></label>
+      <label class="field"><span>Anon public key</span><input class="input" id="sbKey" dir="ltr" placeholder="eyJhbGciOi…" value="${esc(c.key)}"></label>
+      <button class="btn primary" id="sbSave" style="height:48px">${icon('cloud', 19)} حفظ والاتصال</button>
+      <div class="note">${icon('info', 18)}<div>قبل ذلك شغّل ملف <b dir="ltr">supabase/schema.sql</b> من المستودع في SQL Editor بمشروعك، لإنشاء الجداول ومخزن الملفات وصلاحيات الوصول.</div></div>
+    </div></div></div>`;
+  $('#sbSave').onclick = async () => {
+    const url = $('#sbUrl').value.trim(), key = $('#sbKey').value.trim();
+    if (!/^https:\/\/.+/.test(url) || key.length < 20) return toast('تحقّق من الرابط والمفتاح', true);
+    cloud.setConfig(url, key);
+    location.reload();
+  };
+}
+
+// ——— تسجيل الدخول ———
+function viewAuth() {
+  let mode = 'in';
+  const render = () => {
+    view.innerHTML = `<div class="auth-wrap fade-in"><div class="panel auth-card">
+      <div class="auth-logo">${LOGO}</div><h1>${mode === 'in' ? 'تسجيل الدخول' : 'إنشاء حساب'}</h1>
+      <p class="hint">سجّل الدخول بنفس الحساب على الكمبيوتر والجوال لتظهر تلاواتك في كل مكان.</p>
+      <form class="stack" id="authForm">
+        <label class="field"><span>البريد الإلكتروني</span><input class="input" type="email" id="aEmail" dir="ltr" autocomplete="email" required></label>
+        <label class="field"><span>كلمة المرور</span><input class="input" type="password" id="aPass" dir="ltr" autocomplete="${mode === 'in' ? 'current-password' : 'new-password'}" minlength="6" required></label>
+        <button class="btn primary" id="aBtn" style="height:48px" type="submit">${icon(mode === 'in' ? 'user' : 'plus', 19)} ${mode === 'in' ? 'دخول' : 'إنشاء الحساب'}</button>
+        <div class="auth-msg" id="aMsg"></div>
+        <button class="btn ghost" type="button" id="aSwitch">${mode === 'in' ? 'ليس لديك حساب؟ أنشئ حساباً' : 'لديك حساب؟ سجّل الدخول'}</button>
+      </form></div></div>`;
+    $('#aSwitch').onclick = () => { mode = mode === 'in' ? 'up' : 'in'; render(); };
+    $('#authForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = $('#aBtn'), msg = $('#aMsg');
+      btn.disabled = true; msg.className = 'auth-msg'; msg.textContent = 'جارٍ الاتصال…';
+      try {
+        if (mode === 'in') { await cloud.signIn($('#aEmail').value.trim(), $('#aPass').value); msg.textContent = ''; }
+        else {
+          const r = await cloud.signUp($('#aEmail').value.trim(), $('#aPass').value);
+          if (r.needsConfirm) { msg.className = 'auth-msg ok'; msg.textContent = 'أُرسلت رسالة تأكيد إلى بريدك — افتحها ثم عد وسجّل الدخول.'; mode = 'in'; }
+        }
+      } catch (err) { msg.className = 'auth-msg err'; msg.textContent = cloud.errText(err); }
+      btn.disabled = false;
+    };
+  };
+  render();
+}
 
 // ——— البطاقة ———
 function cardHTML(rec) {
@@ -262,13 +352,18 @@ async function viewReciter(id) {
   $('#playAll').onclick = () => playFrom(list, list[0].id);
   $('#renameR').onclick = async () => {
     const n = prompt('الاسم الجديد', r.name);
-    if (n?.trim()) { r.name = n.trim(); await db.put('reciters', r); viewReciter(id); toast('حُدّث الاسم'); }
+    if (!n?.trim()) return;
+    try { await cloud.upsertReciter({ ...r, name: n.trim() }); r.name = n.trim(); sortReciters(); viewReciter(id); toast('حُدّث الاسم'); }
+    catch (err) { toast('تعذّر حفظ الاسم: ' + cloud.errText(err), true); }
   };
   $('#delR').onclick = async () => {
     if (!confirm(list.length ? `حذف القارئ «${r.name}» مع ${list.length} تلاوة؟ لا يمكن التراجع.` : `حذف القارئ «${r.name}»؟`)) return;
-    for (const x of list) { player.stopIf(x.id); await deleteRecitation(x.id); }
-    await db.del('reciters', id);
-    await loadAll(); location.hash = '#/reciters';
+    try {
+      for (const x of list) { player.stopIf(x.id); await cloud.deleteRecitationCloud(x); S.recs = S.recs.filter((y) => y.id !== x.id); }
+      await cloud.deleteReciter(id);
+      S.reciters = S.reciters.filter((y) => y.id !== id);
+      toast('حُذف القارئ'); location.hash = '#/reciters';
+    } catch (err) { toast('تعذّر الحذف: ' + cloud.errText(err), true); refreshFromCloud(); }
   };
   $('#pl')?.addEventListener('click', (e) => {
     const b = e.target.closest('[data-act]'), row = e.target.closest('.pl-row');
@@ -549,14 +644,22 @@ function chipToggle(root, key, set) {
 
 async function saveJob() {
   const btn = $('#saveBtn'), bar = $('#saveBar');
+  let status = $('#saveStatus');
+  if (!status) { btn.insertAdjacentHTML('afterend', '<div class="upload-status" id="saveStatus"></div>'); status = $('#saveStatus'); }
+  status.className = 'upload-status'; status.textContent = '';
   btn.disabled = true; bar.classList.remove('hidden');
   job.status = 'saving';
+  const setP = (p, label) => { bar.firstElementChild.style.width = Math.round(p * 100) + '%'; btn.innerHTML = `${icon('cloud', 19)} ${label}`; };
   try {
     const { src, duration, segments } = job.result;
-    const out = await renderRecitation(src, duration, segments, job.opts, (u) => {
-      bar.firstElementChild.style.width = (u.stage === 'render' ? 10 : 10 + u.p * 90) + '%';
-      btn.innerHTML = `${icon('wave', 19)} ${u.stage === 'render' ? 'جارٍ القص والدمج…' : 'جارٍ الضغط والحفظ…'}`;
-    });
+    // لا نعيد القص إذا فشل الرفع فقط ولم تتغير الخيارات
+    const sig = JSON.stringify([job.opts, segments.map((x) => x.keep)]);
+    if (!job.rendered || job.rendered.sig !== sig) {
+      const out = await renderRecitation(src, duration, segments, job.opts, (u) => setP(u.stage === 'render' ? 0.05 : 0.05 + u.p * 0.25, u.stage === 'render' ? 'جارٍ القص والدمج…' : 'جارٍ ضغط الصوت…'));
+      job.rendered = { sig, out };
+    }
+    const out = job.rendered.out;
+    setP(0.3, 'جارٍ حفظ القارئ…');
     const reciter = await ensureReciter(job.reciter);
     const sum = summarize(segments, job.opts);
     const rec = {
@@ -566,7 +669,10 @@ async function saveJob() {
       segments: stripSegs(segments), opts: { ...job.opts }, duration: out.duration, origDuration: duration, peaks: out.peaks,
       fileName: job.file.name, fileSize: job.file.size, createdAt: Date.now(), engine: S.settings.engine,
     };
-    await saveRecitation(rec, { orig: job.file, out: out.blob });
+    if (job.recId) rec.id = job.recId; else job.recId = rec.id; // نفس المعرّف عند إعادة المحاولة
+    await cloud.saveRecitationCloud(rec, { orig: job.file, out: out.blob }, (p, kind) =>
+      setP(0.3 + p * 0.68, `جارٍ الرفع إلى السحابة ${Math.round(p * 100)}٪ (${kind === 'orig' ? 'الملف الأصلي' : 'التلاوة المعالجة'})`));
+    S.recs = S.recs.filter((r) => r.id !== rec.id);
     S.recs.push(rec);
     newJob();
     toast('حُفظت التلاوة في الأرشيف');
@@ -575,8 +681,11 @@ async function saveJob() {
   } catch (err) {
     console.error(err);
     job.status = 'review';
-    btn.disabled = false; btn.innerHTML = `${icon('archive', 19)} حفظ في الأرشيف`;
-    toast('تعذّر الحفظ: ' + err.message, true);
+    btn.disabled = false; btn.innerHTML = `${icon('restore', 19)} إعادة محاولة الحفظ`;
+    bar.classList.add('hidden');
+    status.className = 'upload-status err';
+    status.innerHTML = `<b>لم تُحفظ التلاوة.</b> ${esc(cloud.errText(err))}<br>نتيجة التحليل ما زالت هنا — اضغط «إعادة محاولة الحفظ».`;
+    toast('فشل الحفظ في السحابة', true);
   }
 }
 const stripSegs = (segs) => segs.map(({ i, t0, t1, text, kind, s, a1, s2, a2, start, end, q, mistake, mistakeGap, cutAt, keep, basmala, energy }) =>
@@ -599,7 +708,7 @@ async function openModal(id) {
         <input class="modal-nick-input" id="mNick" value="${esc(rec.nickname || '')}" placeholder="أضف لقباً خاصاً… (تلاوة خاشعة، مقطع نادر)" aria-label="اللقب">
         <div class="modal-sub">${icon('user', 15)}<select id="mReciter">${S.reciters.map((r) => `<option value="${r.id}" ${r.id === rec.reciterId ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}<option value="__new">+ قارئ جديد…</option></select>
           <span>·</span><span>${(rec.ranges || []).map((r) => `${SURAH_NAMES[r.s]} ${arNum(r.a1)}–${arNum(r.a2)}`).join('، ') || 'غير مصنّفة'}</span>
-          <span class="saved-note" id="mSaved">${icon('check', 14)} حُفظ</span></div>
+          <span class="save-state" id="mSaved"></span></div>
         <div class="big-player">
           <canvas class="wave" id="mWave"></canvas>
           <div class="times"><span id="mCur">0:00</span><span id="mDur">${fmtTime(rec.duration)}</span></div>
@@ -630,7 +739,17 @@ async function openModal(id) {
   let saveT;
   const persist = () => {
     clearTimeout(saveT);
-    saveT = setTimeout(async () => { await db.put('recitations', rec); const n = $('#mSaved'); n?.classList.add('show'); setTimeout(() => n?.classList.remove('show'), 1400); }, 400);
+    const n = $('#mSaved');
+    if (n) { n.className = 'save-state saving'; n.innerHTML = icon('cloud', 14) + ' جارٍ الحفظ…'; }
+    saveT = setTimeout(async () => {
+      try {
+        await cloud.saveRecMeta(rec);
+        if (n) { n.className = 'save-state ok'; n.innerHTML = icon('check', 14) + ' حُفظ في السحابة'; }
+      } catch (err) {
+        if (n) { n.className = 'save-state err'; n.innerHTML = icon('alert', 14) + ' لم يُحفظ: ' + esc(cloud.errText(err)); n.title = 'اضغط لإعادة المحاولة'; n.onclick = persist; }
+        toast('لم تُحفظ التعديلات: ' + cloud.errText(err), true);
+      }
+    }, 600);
   };
   modalState.persist = persist;
   $('#mTitle').addEventListener('input', (e) => { rec.title = e.target.value; rec.autoTitle = false; persist(); });
@@ -639,7 +758,8 @@ async function openModal(id) {
     if (e.target.value === '__new') {
       const n = prompt('اسم القارئ');
       if (!n?.trim()) { e.target.value = rec.reciterId; return; }
-      const r = await ensureReciter(n);
+      let r;
+      try { r = await ensureReciter(n); } catch (err) { toast('تعذّر إضافة القارئ: ' + cloud.errText(err), true); e.target.value = rec.reciterId; return; }
       rec.reciterId = r.id;
       e.target.insertAdjacentHTML('afterbegin', `<option value="${r.id}">${esc(r.name)}</option>`);
       e.target.value = r.id;
@@ -665,7 +785,8 @@ async function openModal(id) {
     if (!player.isCurrent(rec.id)) { await player.playOne({ ...rec, reciterName: reciterName(rec.reciterId) }); await waitMeta(); }
     player.seek(p * player.duration);
   });
-  $('#mPlay').onclick = async () => {
+  $('#mPlay').onclick = () => modalPlay().catch((err) => toast(cloud.errText(err), true));
+  const modalPlay = async () => {
     if (player.isCurrent(rec.id)) player.toggle();
     else {
       const sameList = player.queue.findIndex((r) => r.id === rec.id);
@@ -725,7 +846,7 @@ function renderTab() {
     $('#mPal').onclick = (e) => {
       const c = e.target.closest('[data-p]'); if (!c) return;
       rec.palette = +c.dataset.p; modalState.persist();
-      if (!rec.hasCover) $('#mCover').firstElementChild.outerHTML = coverHTML(rec);
+      if (!rec.files?.cover) $('#mCover').firstElementChild.outerHTML = coverHTML(rec);
       $$('#mPal .chip').forEach((x) => x.classList.toggle('on', x === c));
     };
   } else if (tab === 'trim') {
@@ -747,8 +868,8 @@ function renderTab() {
     const getSrc = async () => {
       if (modalState.src) return modalState.src;
       toast('جارٍ تحميل الملف الأصلي…');
-      const b = await getBlob(rec.id + ':orig');
-      if (!b) throw new Error('الملف الأصلي غير متوفر');
+      const b = await cloud.getFile(rec, 'orig');
+      if (!b) throw new Error('الملف الأصلي غير متوفر في السحابة');
       modalState.src = await decodeToMono(b, WORK_RATE);
       return modalState.src;
     };
@@ -761,18 +882,23 @@ function renderTab() {
       try {
         const src = await getSrc();
         const out = await renderRecitation(src, rec.origDuration, segs, opts, (u) => {
-          bar.firstElementChild.style.width = (u.stage === 'render' ? 10 : 10 + u.p * 90) + '%';
+          bar.firstElementChild.style.width = (u.stage === 'render' ? 5 : 5 + u.p * 35) + '%';
           btn.innerHTML = `${icon('wave', 19)} ${u.stage === 'render' ? 'جارٍ القص والدمج…' : 'جارٍ الضغط…'}`;
         });
         const sum = summarize(segs, opts);
-        Object.assign(rec, { segments: stripSegs(segs), opts: { ...opts }, duration: out.duration, peaks: out.peaks,
-          ranges: sum.ranges.filter((r) => r.kept), sortKey: sum.sortKey, primarySurah: sum.primarySurah });
-        if (rec.autoTitle) { rec.title = autoTitle(sum.ranges); $('#mTitle').value = rec.title; }
+        const next = { ...rec, files: { ...(rec.files || {}) }, segments: stripSegs(segs), opts: { ...opts }, duration: out.duration, peaks: out.peaks,
+          ranges: sum.ranges.filter((r) => r.kept), sortKey: sum.sortKey, primarySurah: sum.primarySurah };
+        if (next.autoTitle) next.title = autoTitle(sum.ranges);
+        await cloud.saveRecitationCloud(next, { out: out.blob }, (p) => {
+          bar.firstElementChild.style.width = 40 + p * 60 + '%';
+          btn.innerHTML = `${icon('cloud', 19)} جارٍ الرفع ${Math.round(p * 100)}٪`;
+        });
         player.stopIf(rec.id);
-        await saveRecitation(rec, { out: out.blob });
-        toast('أُعيدت المعالجة وحُفظت');
+        Object.assign(rec, next);
+        $('#mTitle').value = rec.title;
+        toast('أُعيدت المعالجة وحُفظت في السحابة');
         modalState.sync();
-      } catch (err) { console.error(err); toast('تعذّرت إعادة المعالجة: ' + err.message, true); }
+      } catch (err) { console.error(err); toast('لم تُحفظ إعادة المعالجة: ' + cloud.errText(err), true); }
       btn.disabled = false; bar.classList.add('hidden');
       btn.innerHTML = `${icon('restore', 19)} إعادة المعالجة والحفظ`;
     };
@@ -790,23 +916,36 @@ function renderTab() {
       <div class="row">
         <button class="btn" id="dlOut">${icon('download', 18)} تنزيل التلاوة المعالَجة (MP3)</button>
         <button class="btn" id="dlOrig">${icon('download', 18)} تنزيل الأصل</button>
-        ${rec.hasCover ? `<button class="btn" id="rmCover">${icon('image', 18)} إزالة الصورة المخصصة</button>` : ''}
+        ${rec.files?.cover ? `<button class="btn" id="rmCover">${icon('image', 18)} إزالة الصورة المخصصة</button>` : ''}
         <span style="flex:1"></span>
         <button class="btn danger" id="delRec">${icon('trash', 18)} حذف التلاوة</button>
       </div></div>`;
-    const dl = async (key, name) => {
-      const b = await getBlob(key); if (!b) return toast('الملف غير موجود', true);
+    const dl = async (kind, name) => {
+      toast('جارٍ التنزيل…');
+      let b;
+      try { b = await cloud.getFile(rec, kind); } catch (err) { return toast(cloud.errText(err), true); }
+      if (!b) return toast('الملف غير موجود', true);
       const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = name; a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     };
     const safe = `${reciterName(rec.reciterId)} - ${rec.title}`.replace(/[\\/:*?"<>|]/g, '');
-    $('#dlOut').onclick = () => dl(rec.id + ':out', safe + '.mp3');
-    $('#dlOrig').onclick = () => dl(rec.id + ':orig', rec.fileName);
-    $('#rmCover') && ($('#rmCover').onclick = async () => { await db.del('blobs', rec.id + ':cover'); rec.hasCover = false; coverUrls.delete(rec.id); await db.put('recitations', rec); $('#mCover').firstElementChild.outerHTML = coverHTML(rec); renderTab(); });
+    $('#dlOut').onclick = () => dl('out', safe + '.mp3');
+    $('#dlOrig').onclick = () => dl('orig', rec.fileName);
+    $('#rmCover') && ($('#rmCover').onclick = async () => {
+      try {
+        const path = rec.files.cover.path;
+        const next = { ...rec, files: { ...rec.files, cover: null } };
+        await cloud.saveRecMeta(next);
+        cloud.removeFile(path).catch(() => {});
+        rec.files = next.files;
+        $('#mCover').firstElementChild.outerHTML = coverHTML(rec); renderTab();
+      } catch (err) { toast('تعذّرت إزالة الصورة: ' + cloud.errText(err), true); }
+    });
     $('#delRec').onclick = async () => {
       if (!confirm(`حذف «${rec.title}» نهائياً من الأرشيف؟ لا يمكن التراجع.`)) return;
+      try { await cloud.deleteRecitationCloud(rec); }
+      catch (err) { return toast('تعذّر الحذف: ' + cloud.errText(err), true); }
       player.stopIf(rec.id);
-      await deleteRecitation(rec.id);
       S.recs = S.recs.filter((r) => r.id !== rec.id);
       toast('حُذفت التلاوة');
       closeModal();
@@ -820,12 +959,15 @@ function pickCover(rec) {
   inp.onchange = async () => {
     const f = inp.files[0]; if (!f) return;
     const blob = await shrinkImage(f, 900);
-    await db.put('blobs', blob, rec.id + ':cover');
-    rec.hasCover = true; coverUrls.delete(rec.id);
-    await db.put('recitations', rec);
-    await ensureCoverUrl(rec);
-    if (modalState?.rec.id === rec.id) $('#mCover').firstElementChild.outerHTML = coverHTML(rec);
-    toast('حُدّثت صورة الغلاف');
+    toast('جارٍ رفع الصورة…');
+    try {
+      const next = { ...rec, files: { ...(rec.files || {}) } };
+      await cloud.saveRecitationCloud(next, { cover: blob });
+      rec.files = next.files;
+      await ensureCoverUrl(rec);
+      if (modalState?.rec.id === rec.id) $('#mCover').firstElementChild.outerHTML = coverHTML(rec);
+      toast('حُدّثت صورة الغلاف');
+    } catch (err) { toast('لم تُرفع الصورة: ' + cloud.errText(err), true); }
   };
   inp.click();
 }
@@ -857,12 +999,20 @@ async function viewSettings() {
     <div class="stack">
       <div class="panel"><h3>${icon(st.theme === 'light' ? 'sun' : 'moon', 18)} المظهر</h3>
         <div class="chips" id="themeChips" style="margin-top:10px"><button class="chip ${st.theme !== 'light' ? 'on' : ''}" data-th="dark">${icon('moon', 15)} داكن</button><button class="chip ${st.theme === 'light' ? 'on' : ''}" data-th="light">${icon('sun', 15)} ورقي فاتح</button></div></div>
-      <div class="panel"><h3>${icon('database', 18)} التخزين على الجهاز</h3>
-        <p class="hint">التلاوات محفوظة في متصفحك فقط، ولا تُرفع إلى أي خادم.</p>
+      <div class="panel"><h3>${icon('user', 18)} الحساب والمزامنة</h3>
+        <p class="hint">تلاواتك محفوظة في السحابة ومرتبطة بحسابك، وتظهر على أي جهاز تسجّل الدخول منه.</p>
+        <div class="file-pill"><span style="color:var(--gold)">${icon('cloud', 22)}</span><div class="meta"><div class="name">${esc(cloud.user?.email || '')}</div>
+          <small>${S.sync.state === 'error' ? 'آخر مزامنة فشلت: ' + esc(S.sync.error) : S.sync.at ? 'آخر مزامنة ' + new Date(S.sync.at).toLocaleTimeString('ar-SA') : ''}</small></div></div>
+        <div class="row" style="margin-top:12px">
+          <button class="btn sm" id="syncNow">${icon('restore', 16)} مزامنة الآن</button>
+          <button class="btn sm danger" id="signOut">${icon('close', 16)} تسجيل الخروج</button></div>
+        <div id="legacyBox"></div></div>
+      <div class="panel"><h3>${icon('database', 18)} الذاكرة المؤقتة على هذا الجهاز</h3>
+        <p class="hint">نسخة مؤقتة للعرض السريع والتشغيل دون إعادة تنزيل — مسحها لا يحذف شيئاً من السحابة.</p>
         <div class="stat-row"><div class="stat"><b>${fmtBytes(info.used)}</b><span>مستخدم</span></div><div class="stat"><b>${info.quota ? fmtBytes(info.quota) : '—'}</b><span>المتاح</span></div></div>
-        <div class="note ${info.persisted ? '' : 'warn'}" style="margin-top:12px">${icon(info.persisted ? 'check' : 'alert', 18)}<div>${info.persisted ? 'التخزين دائم: لن يحذف المتصفح بياناتك تلقائياً.' : 'التخزين غير مثبّت بعد، وقد يحذفه المتصفح عند امتلاء المساحة.'}</div></div>
-        <div class="row" style="margin-top:12px">${info.persisted ? '' : `<button class="btn sm" id="persist">${icon('check', 16)} تثبيت التخزين</button>`}
-          <button class="btn sm danger" id="wipe">${icon('trash', 16)} حذف كل البيانات</button></div></div>
+        <div class="row" style="margin-top:12px"><button class="btn sm" id="wipe">${icon('trash', 16)} مسح الذاكرة المؤقتة</button></div></div>
+      ${cloud.configLocked() ? '' : `<div class="panel"><h3>${icon('settings', 18)} خادم Supabase</h3><p class="hint" dir="ltr" style="text-align:right">${esc(cloud.getConfig().url)}</p>
+        <button class="btn sm" id="resetCfg">${icon('edit', 16)} تغيير بيانات الاتصال</button></div>`}
       <div class="panel"><h3>${icon('info', 18)} عن محراب</h3><p class="hint" style="margin:0">نص المصحف العثماني من موسوعة القرآن الكريم (quranenc.com). التفريغ عبر نموذج Tarteel Whisper المُشغَّل محلياً بـ Transformers.js. التعرّف آلي وقد يخطئ أحياناً — راجع المقاطع قبل الحفظ.</p></div>
     </div>
   </div>`;
@@ -896,12 +1046,56 @@ async function viewSettings() {
   });
   bindOpts($('#defOpts'), st.defaultOpts, () => saveSettings());
   $('#themeChips').onclick = (e) => { const c = e.target.closest('[data-th]'); if (c) { setTheme(c.dataset.th); viewSettings(); } };
-  $('#persist') && ($('#persist').onclick = async () => { const ok = await requestPersist(); toast(ok ? 'ثُبّت التخزين' : 'رفض المتصفح الطلب — أضف الموقع للشاشة الرئيسية ثم أعد المحاولة', !ok); viewSettings(); });
+  $('#syncNow').onclick = async () => { await refreshFromCloud({ rerender: false }); viewSettings(); if (S.sync.state === 'ok') toast('تمت المزامنة'); };
+  $('#signOut').onclick = async () => { if (confirm('تسجيل الخروج من هذا الجهاز؟')) { await cloud.signOut(); route(); } };
+  $('#resetCfg') && ($('#resetCfg').onclick = () => { localStorage.removeItem('mihrab.sbUrl'); localStorage.removeItem('mihrab.sbKey'); location.reload(); });
   $('#wipe').onclick = async () => {
-    if (!confirm('حذف جميع التلاوات والقرّاء من هذا الجهاز نهائياً؟')) return;
+    if (!confirm('مسح النسخة المؤقتة من هذا الجهاز؟ تبقى تلاواتك في السحابة.')) return;
     player.pause();
-    for (const s of ['recitations', 'reciters', 'blobs']) await db.clear(s);
-    await loadAll(); toast('حُذفت كل البيانات'); location.hash = '#/';
+    const keep = await cloud.localLegacy();
+    // لا نمسح تلاوات قديمة لم تُنقل للسحابة بعد
+    if (!keep.recs.length) await db.clear('blobs');
+    else return toast('انقل التلاوات المحلية إلى السحابة أولاً قبل مسح الذاكرة المؤقتة', true);
+    await db.clear('kv'); await saveSettings(); coverUrls.clear();
+    toast('مُسحت الذاكرة المؤقتة'); refreshFromCloud();
+  };
+  renderLegacy();
+}
+
+// ——— نقل التلاوات المحفوظة محلياً سابقاً إلى السحابة ———
+async function renderLegacy() {
+  const box = $('#legacyBox'); if (!box) return;
+  const { recs, reciters } = await cloud.localLegacy();
+  if (!recs.length) { box.innerHTML = ''; return; }
+  box.innerHTML = `<div class="note warn" style="margin-top:14px">${icon('alert', 18)}<div><b>${arNum(recs.length)} تلاوة محفوظة على هذا الجهاز فقط</b> (من النسخة السابقة). انقلها إلى حسابك لتظهر على أجهزتك الأخرى.
+    <div class="row" style="margin-top:8px"><button class="btn sm primary" id="migrate">${icon('upload', 16)} نقلها إلى السحابة</button></div><div class="upload-status" id="migStatus"></div></div></div>`;
+  $('#migrate').onclick = async () => {
+    const btn = $('#migrate'), st = $('#migStatus');
+    btn.disabled = true;
+    let ok = 0;
+    for (const [i, old] of recs.entries()) {
+      try {
+        st.className = 'upload-status'; st.textContent = `(${arNum(i + 1)}/${arNum(recs.length)}) ${old.title}…`;
+        const rName = reciters.find((r) => r.id === old.reciterId)?.name || 'قارئ غير معروف';
+        const r = await ensureReciter(rName);
+        const [orig, out, cover] = await Promise.all(['orig', 'out', 'cover'].map((k) => db.get('blobs', old.id + ':' + k)));
+        if (!out) throw new Error('الملف الصوتي غير موجود محلياً');
+        const { hasCover, ...rest } = old;
+        const rec = { ...rest, reciterId: r.id, files: {} };
+        await cloud.saveRecitationCloud(rec, { orig: orig ? new File([orig], old.fileName || 'orig.bin', { type: orig.type }) : null, out, cover: hasCover ? cover : null },
+          (p) => (st.textContent = `(${arNum(i + 1)}/${arNum(recs.length)}) ${old.title} — ${Math.round(p * 100)}٪`));
+        for (const k of ['orig', 'out', 'cover']) await db.del('blobs', old.id + ':' + k);
+        await db.del('recitations', old.id);
+        ok++;
+      } catch (err) {
+        st.className = 'upload-status err'; st.textContent = `توقّف النقل عند «${old.title}»: ${cloud.errText(err)}`;
+        btn.disabled = false; await refreshFromCloud({ rerender: false }); return;
+      }
+    }
+    for (const r of reciters) await db.del('reciters', r.id);
+    toast(`نُقلت ${arNum(ok)} تلاوة إلى السحابة`);
+    await refreshFromCloud({ rerender: false });
+    renderLegacy();
   };
 }
 
@@ -961,14 +1155,35 @@ player.addEventListener('change', () => {
   }
 });
 window.addEventListener('resize', () => { renderMini(); modalState?.sync?.(); });
+let loadToast = null;
+player.addEventListener('loading', (e) => {
+  if (e.detail) loadToast = setTimeout(() => toast('جارٍ تحميل التلاوة من السحابة…'), 500);
+  else clearTimeout(loadToast);
+});
 
 // ——— البدء ———
 (async function init() {
   $('#logo').innerHTML = LOGO;
-  await loadAll();
+  await loadSettings();
   setTheme(S.settings.theme || 'dark');
   $('#themeBtn').onclick = () => setTheme(S.settings.theme === 'light' ? 'dark' : 'light');
+  view.innerHTML = `<div class="loading-screen">${icon('cloud', 28)}<span>جارٍ التحميل…</span></div>`;
   await loadQuran();
-  route();
+  try {
+    await cloud.initCloud(async (u) => {
+      player.pause(); S.recs = []; S.reciters = []; coverUrls.clear();
+      if (u) { const c = await cloud.cachedLists(); if (c) applyLists(c); route(); await refreshFromCloud(); }
+      else route();
+    });
+  } catch (err) { toast('تعذّر الاتصال بالسحابة: ' + cloud.errText(err), true); }
+  if (cloud.user) {
+    const c = await cloud.cachedLists();
+    if (c) applyLists(c);
+    route();
+    refreshFromCloud();
+  } else route();
+  // تحديث تلقائي عند العودة للتبويب أو الاتصال بالإنترنت
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - S.sync.at > 15000) refreshFromCloud(); });
+  window.addEventListener('online', () => refreshFromCloud());
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();

@@ -17,8 +17,14 @@
 - **بحث وفلترة** باسم القارئ أو السورة أو اللقب أو المقام.
 - وضع داكن ووضع ورقي فاتح، ويمكن تثبيته كتطبيق على الجوال.
 
-## الخصوصية والتخزين
-تُحفظ الملفات والتلاوات في متصفحك (IndexedDB) ولا تُرفع إلى أي خادم. في الوضع السحابي الاختياري فقط تُرسل مقاطع الصوت إلى OpenAI بمفتاحك الخاص.
+## الحساب والمزامنة (Supabase)
+- تسجيل دخول بالبريد وكلمة المرور، وكل التلاوات والقرّاء مرتبطة بحساب المستخدم.
+- البيانات في جدولي `reciters` و`recitations`، والملفات (الأصل، التلاوة المعالجة، الغلاف) في مخزن `recitations` داخل مجلد باسم معرّف المستخدم.
+- صلاحيات RLS تمنع أي مستخدم من رؤية بيانات غيره.
+- السحابة هي المصدر الوحيد للبيانات؛ المتصفح يحتفظ بنسخة مؤقتة للعرض السريع فقط وتُحدَّث تلقائياً.
+- المخطط الكامل في `supabase/schema.sql`، وبيانات الاتصال في `js/config.js`.
+
+التحليل الصوتي ما زال يجري داخل المتصفح؛ في الوضع السحابي الاختياري فقط تُرسل مقاطع الصوت إلى OpenAI بمفتاحك الخاص.
 
 ## التشغيل
 موقع ثابت بلا خطوات بناء: فعّل GitHub Pages على الفرع `main` أو شغّل خادماً محلياً:
@@ -30,4 +36,5 @@ python3 -m http.server
 ## المصادر
 - نص المصحف العثماني: [quran-json](https://github.com/risan/quran-json) عن موسوعة القرآن الكريم (quranenc.com)
 - النموذج: [iqbalaesthetic/Basira](https://huggingface.co/iqbalaesthetic/Basira)، نسخة ONNX من tarteel-ai/whisper-base-ar-quran
+- [supabase-js](https://github.com/supabase/supabase-js)
 - [Transformers.js](https://github.com/huggingface/transformers.js) و[lamejs](https://github.com/zhuker/lamejs)

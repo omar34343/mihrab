@@ -1,5 +1,5 @@
 // المشغّل العام: قائمة تشغيل، سرعة، تقديم/تأخير، موجة صوتية، وتحكم شاشة القفل
-import { getBlob } from './db.js';
+import { getFile } from './cloud.js';
 
 class Player extends EventTarget {
   constructor() {
@@ -28,8 +28,11 @@ class Player extends EventTarget {
   get current() { return this.queue[this.index] || null; }
   get playing() { return !this.audio.paused; }
   async load(rec, autoplay = true) {
-    const blob = await getBlob(rec.id + ':out');
-    if (!blob) throw new Error('الملف الصوتي غير موجود');
+    this.dispatchEvent(new CustomEvent('loading', { detail: true }));
+    let blob;
+    try { blob = await getFile(rec, 'out'); }
+    finally { this.dispatchEvent(new CustomEvent('loading', { detail: false })); }
+    if (!blob) throw new Error('الملف الصوتي غير موجود في السحابة');
     if (this.url) URL.revokeObjectURL(this.url);
     this.url = URL.createObjectURL(blob);
     this.audio.src = this.url;
