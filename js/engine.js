@@ -270,18 +270,34 @@ export function summarize(segments, opts) {
   }
   const ranges = [];
   order.forEach((sr) => bySurah.get(sr).sort((a, b) => a.a1 - b.a1).forEach((r) => ranges.push(r)));
-  const main = ranges.filter((r) => r.s !== 1);
-  const key = main.length ? main.slice().sort((a, b) => a.s - b.s || a.a1 - b.a1)[0] : ranges[0];
-  const sortKey = key ? key.s * 1000 + key.a1 : 999999;
+  const { primary, sortKey } = primaryOf(ranges);
+  const key = { s: primary };
   const counts = {};
   for (const s of segments) counts[s.kind] = (counts[s.kind] || 0) + 1;
   counts.mistakes = segments.filter((s) => s.mistake).length;
   return { ranges, sortKey, primarySurah: key?.s || null, counts };
 }
 
+// السورة الرئيسية = الأكثر آيات في التلاوة (لا الأصغر رقماً)، لتجنّب أن يغيّرها مقطع شاذ واحد
+export function primaryOf(ranges, override) {
+  const tally = new Map();
+  for (const r of ranges || []) if (r.s !== 1) tally.set(r.s, (tally.get(r.s) || 0) + (r.a2 - r.a1 + 1));
+  let primary = override || null;
+  if (!primary) {
+    let best = -1;
+    for (const [s, n] of tally) if (n > best) { best = n; primary = s; }
+    if (!primary && ranges?.length) primary = ranges[0].s;
+  }
+  const first = (ranges || []).filter((r) => r.s === primary).sort((a, b) => a.a1 - b.a1)[0];
+  return { primary, sortKey: primary ? primary * 1000 + (first ? first.a1 : 1) : 999999, tally };
+}
+
 export function autoTitle(ranges) {
-  const main = ranges.filter((r) => r.s !== 1);
-  const use = main.length ? main : ranges;
+  const { tally } = primaryOf(ranges);
+  const max = Math.max(0, ...tally.values());
+  // إخفاء المقاطع الشاذة (سورة بآية واحدة بينما الرئيسية أطول بكثير)
+  const main = ranges.filter((r) => r.s !== 1 && (tally.get(r.s) || 0) >= Math.max(2, max * 0.15));
+  const use = main.length ? main : ranges.filter((r) => r.s !== 1).length ? ranges.filter((r) => r.s !== 1) : ranges;
   if (!use.length) return 'تلاوة غير مصنّفة';
   const label = (r) => {
     const full = r.a1 === 1 && r.a2 === ayahCount(r.s);

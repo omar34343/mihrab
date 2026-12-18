@@ -5,7 +5,7 @@ import { loadQuran, SURAH_NAMES, arNum, ayahCount } from './quran.js';
 import { coverSVG, avatarSVG, hashCode } from './cover.js';
 import { posterSVG, posterPNG } from './poster.js';
 import { player, drawWave, bindSeek } from './player.js';
-import { analyze, renderRecitation, summarize, autoTitle, keepFn, DEFAULT_OPTS, ENGINES, KIND_LABELS, warmup } from './engine.js';
+import { analyze, renderRecitation, summarize, autoTitle, keepFn, DEFAULT_OPTS, ENGINES, KIND_LABELS, warmup, primaryOf } from './engine.js';
 import { decodeToMono, fmtTime, WORK_RATE, encodeMp3 } from './audio.js';
 
 // ——— الحالة ———
@@ -79,7 +79,9 @@ async function preloadCovers(list) {
 
 // ——— البيانات ———
 const sortReciters = () => S.reciters.sort((a, b) => a.name.localeCompare(b.name, 'ar'));
-function applyLists(l) { S.reciters = l.reciters || []; S.recs = l.recs || []; sortReciters(); }
+// السورة الرئيسية والترتيب: من اختيار المستخدم إن وُجد، وإلا الأكثر آيات
+function normRec(r) { const p = primaryOf(r.ranges, r.surahOverride); r.primarySurah = p.primary; r.sortKey = p.sortKey; return r; }
+function applyLists(l) { S.reciters = l.reciters || []; S.recs = (l.recs || []).map(normRec); sortReciters(); }
 // السحابة هي المصدر: نعرض النسخة المؤقتة فوراً ثم نستبدلها بأحدث نسخة من الخادم
 S.sync = { state: 'idle', error: null, at: 0 };
 async function refreshFromCloud({ rerender = true } = {}) {
@@ -722,7 +724,7 @@ async function saveJob() {
     await cloud.saveRecitationCloud(rec, { orig, out: out.blob }, (p, kind) =>
       setP(0.4 + p * 0.58, `جارٍ الرفع إلى السحابة ${Math.round(p * 100)}٪ (${kind === 'orig' ? 'الملف الأصلي' : 'التلاوة المعالجة'})`));
     S.recs = S.recs.filter((r) => r.id !== rec.id);
-    S.recs.push(rec);
+    S.recs.push(normRec(rec));
     newJob();
     toast('حُفظت التلاوة في الأرشيف');
     location.hash = '#/';
@@ -874,7 +876,11 @@ function renderTab() {
   if (tab === 'meta') {
     const customTags = (rec.tags || []).filter((t) => !TYPES.includes(t));
     const customMaq = (rec.maqamat || []).filter((t) => !MAQAMAT.includes(t));
+    const auto = primaryOf(rec.ranges).primary;
     body.innerHTML = `<div class="stack">
+      <div class="field"><span>السورة (تحدد الغلاف والترتيب في المصحف)</span>
+        <select class="input" id="mSurah"><option value="">تلقائي — ${auto ? arNum(auto) + '. ' + SURAH_NAMES[auto] : 'غير محددة'}</option>
+        ${SURAH_NAMES.slice(1).map((n, i) => `<option value="${i + 1}" ${rec.surahOverride === i + 1 ? 'selected' : ''}>${arNum(i + 1)}. ${n}</option>`).join('')}</select></div>
       <div class="field"><span>المقام</span><div class="chips" id="mM">${[...MAQAMAT, ...customMaq].map((m) => `<button class="chip ${(rec.maqamat || []).includes(m) ? 'on' : ''}" data-v="${esc(m)}">${esc(m)}</button>`).join('')}
         <button class="chip" id="addMaq">${icon('plus', 14)} مقام آخر</button></div></div>
       <div class="field"><span>نوع التلاوة والتصنيفات</span><div class="chips" id="mT">${[...TYPES, ...customTags].map((m) => `<button class="chip ${(rec.tags || []).includes(m) ? 'on' : ''}" data-v="${esc(m)}">${esc(m)}</button>`).join('')}
@@ -900,6 +906,13 @@ function renderTab() {
     $('#addTag').onclick = () => { const v = prompt('التصنيف'); if (v?.trim()) { rec.tags = [...new Set([...(rec.tags || []), v.trim()])]; modalState.persist(); renderTab(); } };
     $('#mNotes').addEventListener('input', (e) => { rec.notes = e.target.value; modalState.persist(); });
     const refreshCover = () => { if (!rec.files?.cover) $('#mCover').firstElementChild.outerHTML = coverHTML(rec); };
+    $('#mSurah').addEventListener('change', (e) => {
+      rec.surahOverride = e.target.value ? +e.target.value : null;
+      normRec(rec);
+      if (rec.autoTitle && rec.surahOverride) { rec.title = 'سورة ' + SURAH_NAMES[rec.surahOverride]; $('#mTitle').value = rec.title; }
+      $('#mCoverText').placeholder = coverTitle({ ...rec, coverText: '' });
+      modalState.persist(); refreshCover();
+    });
     $('#mStyle').onclick = (e) => {
       const c = e.target.closest('[data-st]'); if (!c) return;
       rec.coverStyle = c.dataset.st; modalState.persist(); refreshCover();
@@ -971,7 +984,7 @@ function renderTab() {
           btn.innerHTML = `${icon('cloud', 19)} جارٍ الرفع ${Math.round(p * 100)}٪`;
         });
         player.stopIf(rec.id);
-        Object.assign(rec, next);
+        Object.assign(rec, next); normRec(rec);
         $('#mTitle').value = rec.title;
         toast('أُعيدت المعالجة وحُفظت في السحابة');
         modalState.sync();
