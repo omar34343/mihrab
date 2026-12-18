@@ -80,18 +80,18 @@ const recToRow = (rec) => {
 
 export async function fetchAll() {
   const [rs, recs] = await Promise.all([
-    sb.from('reciters').select('id,name,created_at').order('name'),
+    sb.from('reciters').select('id,name,created_at,photo').order('name'),
     sb.from('recitations').select('id,reciter_id,data,created_at,updated_at'),
   ]);
   const lists = {
-    reciters: must(rs).map((r) => ({ id: r.id, name: r.name, createdAt: r.created_at })),
+    reciters: must(rs).map((r) => ({ id: r.id, name: r.name, createdAt: r.created_at, photo: r.photo || null })),
     recs: must(recs).map(rowToRec),
   };
   writeCache(lists);
   return lists;
 }
 export async function upsertReciter(r) {
-  must(await sb.from('reciters').upsert({ id: r.id, name: r.name, created_at: r.createdAt }));
+  must(await sb.from('reciters').upsert({ id: r.id, name: r.name, created_at: r.createdAt, photo: r.photo || null }));
 }
 export async function deleteReciter(id) { must(await sb.from('reciters').delete().eq('id', id)); }
 export async function saveRecMeta(rec) {
@@ -256,6 +256,18 @@ export async function getFile(rec, kind) {
   if (kind !== 'orig') await cachePut(f.path, f.v, blob);
   return blob;
 }
+
+// صورة القارئ: تُرفع إلى مجلد المستخدم ويُحفظ مسارها في سجل القارئ
+export async function saveReciterPhoto(r, blob) {
+  const path = `${user.id}/reciters/${r.id}/photo.jpg`;
+  const store = storageMode();
+  await uploadFile(path, blob, null, store);
+  const photo = { path, v: Date.now(), store, type: 'image/jpeg', size: blob.size };
+  await upsertReciter({ ...r, photo });
+  await cachePut(path, photo.v, blob);
+  return photo;
+}
+export const getReciterPhoto = (r) => (r.photo ? getFile({ files: { photo: r.photo } }, 'photo') : null);
 
 // ——— نقل البيانات المحلية القديمة إلى السحابة ———
 export async function localLegacy() {

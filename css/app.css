@@ -442,3 +442,7 @@ body.no-nav { --nav-h: 0px; }
 .missing-box { background: var(--bg2); border: 1px solid var(--line2); border-radius: 12px; padding: 10px 14px; font-size: 13px; color: var(--muted); }
 .missing-box summary { cursor: pointer; color: var(--text); font-weight: 600; }
 .missing-box div { margin-top: 6px; }
+
+.avatar-edit { position: relative; cursor: pointer; padding: 0; }
+.avatar-edit span { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,.45); color: #fff; opacity: 0; transition: .2s; border-radius: 50%; }
+.avatar-edit:hover span { opacity: 1; }

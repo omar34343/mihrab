@@ -3,6 +3,7 @@ import { db, uid, getSetting, setSetting, storageInfo, requestPersist } from './
 import * as cloud from './cloud.js';
 import { loadQuran, SURAH_NAMES, arNum, ayahCount } from './quran.js';
 import { coverSVG, avatarSVG, hashCode } from './cover.js';
+import { posterSVG, posterPNG } from './poster.js';
 import { player, drawWave, bindSeek } from './player.js';
 import { analyze, renderRecitation, summarize, autoTitle, keepFn, DEFAULT_OPTS, ENGINES, KIND_LABELS, warmup } from './engine.js';
 import { decodeToMono, fmtTime, WORK_RATE, encodeMp3 } from './audio.js';
@@ -48,14 +49,33 @@ async function ensureCoverUrl(rec) {
     return u;
   } catch { return null; }
 }
+// صور القرّاء
+const photoUrls = new Map();
+const photoKey = (r) => (r?.photo ? r.id + ':' + r.photo.v : null);
+async function ensureReciterPhoto(r) {
+  const k = photoKey(r);
+  if (!k) return null;
+  if (photoUrls.has(k)) return photoUrls.get(k);
+  try { const b = await cloud.getReciterPhoto(r); if (!b) return null; const u = URL.createObjectURL(b); photoUrls.set(k, u); return u; } catch { return null; }
+}
+const reciterPhotoUrl = (id) => { const r = S.reciters.find((x) => x.id === id); return r ? photoUrls.get(photoKey(r)) || null : null; };
+const coverTitle = (rec) => rec.coverText?.trim() || (rec.primarySurah ? 'سورة ' + SURAH_NAMES[rec.primarySurah] : rec.title);
+function avatarHTML(r) {
+  const u = photoUrls.get(photoKey(r));
+  return u ? `<img src="${u}" alt="" style="width:100%;height:100%;object-fit:cover;display:block">` : avatarSVG(r.name, hashCode(r.id));
+}
 function coverHTML(rec) {
   const k = coverKey(rec);
   if (k && coverUrls.has(k)) return `<img src="${coverUrls.get(k)}" alt="">`;
+  if (rec.coverStyle !== 'pattern') return posterSVG({ title: coverTitle(rec), reciter: reciterName(rec.reciterId), photo: reciterPhotoUrl(rec.reciterId), square: true });
   const sub = rec.ranges?.find((r) => r.s !== 1) || rec.ranges?.[0];
   const subtitle = sub ? (sub.a1 === 1 && sub.a2 === ayahCount(sub.s) ? 'كاملة' : `الآيات ${arNum(sub.a1)}–${arNum(sub.a2)}`) : '';
   return coverSVG({ surah: rec.primarySurah, subtitle, palette: rec.palette, seed: hashCode(rec.id) });
 }
-async function preloadCovers(list) { await Promise.all(list.filter((r) => r.files?.cover).map(ensureCoverUrl)); }
+async function preloadCovers(list) {
+  const rids = new Set(list.map((r) => r.reciterId));
+  await Promise.all([...list.filter((r) => r.files?.cover).map(ensureCoverUrl), ...S.reciters.filter((r) => rids.has(r.id)).map(ensureReciterPhoto)]);
+}
 
 // ——— البيانات ———
 const sortReciters = () => S.reciters.sort((a, b) => a.name.localeCompare(b.name, 'ar'));
@@ -307,13 +327,14 @@ async function viewArchive() {
 }
 
 // ——— القرّاء ———
-function viewReciters() {
+async function viewReciters() {
+  await Promise.all(S.reciters.map(ensureReciterPhoto));
   const stats = (id) => { const l = S.recs.filter((r) => r.reciterId === id); return [l.length, l.reduce((a, r) => a + r.duration, 0)]; };
   view.innerHTML = `
   <div class="page-head fade-in"><div><div class="eyebrow">${icon('users', 15)} صفحة وقائمة تشغيل لكل قارئ</div><h1>القرّاء</h1></div>
   <div class="spacer"></div><button class="btn" id="addR">${icon('plus', 18)} إضافة قارئ</button></div>
   ${S.reciters.length ? `<div class="reciter-grid fade-in">${S.reciters.map((r) => { const [n, d] = stats(r.id); return `
-    <a class="reciter-card" href="#/reciter/${r.id}"><div class="avatar">${avatarSVG(r.name, hashCode(r.id))}</div>
+    <a class="reciter-card" href="#/reciter/${r.id}"><div class="avatar">${avatarHTML(r)}</div>
     <h3>${esc(r.name)}</h3><p>${arNum(n)} تلاوة · ${fmtTime(d)}</p></a>`; }).join('')}</div>`
     : `<div class="empty"><h3>لا يوجد قرّاء بعد</h3><p>يُضاف القارئ تلقائياً عند رفع أول تلاوة له، أو أضفه الآن.</p></div>`}`;
   $('#addR').onclick = async () => {
@@ -331,7 +352,7 @@ async function viewReciter(id) {
   const surahs = new Set(list.flatMap((x) => (x.ranges || []).filter((y) => y.s !== 1).map((y) => y.s)));
   view.innerHTML = `
   <div class="reciter-hero fade-in">
-    <div class="avatar">${avatarSVG(r.name, hashCode(r.id))}</div>
+    <button class="avatar avatar-edit" id="rPhoto" title="تغيير صورة القارئ">${avatarHTML(r)}<span>${icon('image', 20)}</span></button>
     <div><div class="eyebrow">القارئ</div><h1>${esc(r.name)}</h1>
       <div class="stats"><span>${arNum(list.length)} تلاوة</span><span>${arNum(surahs.size)} سورة</span><span>${fmtTime(total)}</span></div></div>
     <div class="actions">
@@ -353,6 +374,21 @@ async function viewReciter(id) {
     </div>`).join('')}</div>` : `<div class="empty"><h3>لا توجد تلاوات لهذا القارئ</h3><p><a class="btn primary" href="#/upload">${icon('upload', 18)} رفع تلاوة</a></p></div>`}`;
   $('#playAll').onclick = () => playFrom(list, list[0].id);
   $('#exportR').onclick = () => openExport(r, list);
+  $('#rPhoto').onclick = () => {
+    const inp = $('#coverInput'); inp.value = '';
+    inp.onchange = async () => {
+      const f = inp.files[0]; if (!f) return;
+      toast('جارٍ رفع صورة القارئ…');
+      try {
+        const blob = await shrinkImage(f, 900);
+        r.photo = await cloud.saveReciterPhoto(r, blob);
+        await ensureReciterPhoto(r);
+        toast('حُدّثت صورة القارئ — تظهر الآن في أغلفة تلاواته');
+        viewReciter(id);
+      } catch (err) { toast('لم تُرفع الصورة: ' + cloud.errText(err), true); }
+    };
+    inp.click();
+  };
   $('#renameR').onclick = async () => {
     const n = prompt('الاسم الجديد', r.name);
     if (!n?.trim()) return;
@@ -844,7 +880,14 @@ function renderTab() {
       <div class="field"><span>نوع التلاوة والتصنيفات</span><div class="chips" id="mT">${[...TYPES, ...customTags].map((m) => `<button class="chip ${(rec.tags || []).includes(m) ? 'on' : ''}" data-v="${esc(m)}">${esc(m)}</button>`).join('')}
         <button class="chip" id="addTag">${icon('plus', 14)} تصنيف جديد</button></div></div>
       <div class="field"><span>ملاحظات</span><textarea class="input" id="mNotes" rows="3" placeholder="مكان التسجيل، التاريخ، مناسبة…">${esc(rec.notes || '')}</textarea></div>
-      <div class="field"><span>لون الغلاف المولَّد</span><div class="chips" id="mPal">${[0, 1, 2, 3, 4, 5, 6, 7].map((p) => `<button class="chip ${rec.palette === p ? 'on' : ''}" data-p="${p}" style="width:34px;padding:0;justify-content:center"><span style="width:16px;height:16px;border-radius:50%;background:${['#1c6049', '#5f4320', '#1f4d6b', '#523462', '#3b5729', '#6a3232', '#22585a', '#3a3a46'][p]}"></span></button>`).join('')}</div></div>
+      <div class="field"><span>نمط الغلاف</span><div class="chips" id="mStyle">
+        <button class="chip ${rec.coverStyle !== 'pattern' ? 'on' : ''}" data-st="poster">${icon('image', 15)} ملصق فاخر بصورة القارئ</button>
+        <button class="chip ${rec.coverStyle === 'pattern' ? 'on' : ''}" data-st="pattern">${icon('grid', 15)} زخرفة هندسية</button></div></div>
+      <div class="field ${rec.coverStyle === 'pattern' ? 'hidden' : ''}" id="mCoverTextF"><span>النص على الغلاف (اتركه فارغاً لاسم السورة تلقائياً)</span>
+        <input class="input" id="mCoverText" placeholder="${esc(coverTitle({ ...rec, coverText: '' }))}" value="${esc(rec.coverText || '')}"></div>
+      <div class="row"><button class="btn sm" id="mPoster">${icon('download', 16)} تنزيل الملصق (PNG عالي الدقة)</button>
+        ${S.reciters.find((x) => x.id === rec.reciterId)?.photo ? '' : `<span class="muted" style="font-size:12.5px">لإضافة صورة القارئ: افتح صفحة القارئ واضغط على صورته.</span>`}</div>
+      <div class="field ${rec.coverStyle === 'pattern' ? '' : 'hidden'}" id="mPalF"><span>لون الغلاف المولَّد</span><div class="chips" id="mPal">${[0, 1, 2, 3, 4, 5, 6, 7].map((p) => `<button class="chip ${rec.palette === p ? 'on' : ''}" data-p="${p}" style="width:34px;padding:0;justify-content:center"><span style="width:16px;height:16px;border-radius:50%;background:${['#1c6049', '#5f4320', '#1f4d6b', '#523462', '#3b5729', '#6a3232', '#22585a', '#3a3a46'][p]}"></span></button>`).join('')}</div></div>
     </div>`;
     const toggleIn = (key) => (e) => {
       const c = e.target.closest('[data-v]'); if (!c) return;
@@ -856,6 +899,26 @@ function renderTab() {
     $('#addMaq').onclick = () => { const v = prompt('اسم المقام'); if (v?.trim()) { rec.maqamat = [...new Set([...(rec.maqamat || []), v.trim()])]; modalState.persist(); renderTab(); } };
     $('#addTag').onclick = () => { const v = prompt('التصنيف'); if (v?.trim()) { rec.tags = [...new Set([...(rec.tags || []), v.trim()])]; modalState.persist(); renderTab(); } };
     $('#mNotes').addEventListener('input', (e) => { rec.notes = e.target.value; modalState.persist(); });
+    const refreshCover = () => { if (!rec.files?.cover) $('#mCover').firstElementChild.outerHTML = coverHTML(rec); };
+    $('#mStyle').onclick = (e) => {
+      const c = e.target.closest('[data-st]'); if (!c) return;
+      rec.coverStyle = c.dataset.st; modalState.persist(); refreshCover();
+      $$('#mStyle .chip').forEach((x) => x.classList.toggle('on', x === c));
+      $('#mPalF').classList.toggle('hidden', rec.coverStyle !== 'pattern');
+      $('#mCoverTextF').classList.toggle('hidden', rec.coverStyle === 'pattern');
+    };
+    $('#mCoverText').addEventListener('input', (e) => { rec.coverText = e.target.value; modalState.persist(); refreshCover(); });
+    $('#mPoster').onclick = async () => {
+      const b = $('#mPoster'); b.disabled = true;
+      try {
+        const r = S.reciters.find((x) => x.id === rec.reciterId);
+        const photoBlob = r?.photo ? await cloud.getReciterPhoto(r) : null;
+        const png = await posterPNG({ title: coverTitle(rec), reciter: reciterName(rec.reciterId), photoBlob });
+        const a = document.createElement('a'); a.href = URL.createObjectURL(png); a.download = `${coverTitle(rec)} - ${reciterName(rec.reciterId)}.png`.replace(/[\\/:*?"<>|]/g, ''); a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      } catch (err) { toast('تعذّر إنشاء الملصق: ' + err.message, true); }
+      b.disabled = false;
+    };
     $('#mPal').onclick = (e) => {
       const c = e.target.closest('[data-p]'); if (!c) return;
       rec.palette = +c.dataset.p; modalState.persist();

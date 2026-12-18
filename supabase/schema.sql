@@ -52,3 +52,4 @@ create policy "own files update" on storage.objects for update to authenticated
 drop policy if exists "own files delete" on storage.objects;
 create policy "own files delete" on storage.objects for delete to authenticated
   using (bucket_id = 'recitations' and (storage.foldername(name))[1] = (select auth.uid())::text);
+alter table public.reciters add column if not exists photo jsonb;
