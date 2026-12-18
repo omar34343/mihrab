@@ -24,10 +24,10 @@ function star(cx, cy, r) {
   return pts.join(' ');
 }
 
-export function coverSVG({ surah, subtitle = '', palette, seed = 0 }) {
+export function coverSVG({ surah, name: customName = '', subtitle = '', palette, seed = 0 }) {
   const pal = PALETTES[(palette ?? ((surah || seed) % PALETTES.length)) % PALETTES.length];
   const [c1, c2, g] = pal;
-  const name = surah ? SURAH_NAMES[surah] : 'تلاوة';
+  const name = customName || (surah ? SURAH_NAMES[surah] : 'تلاوة');
   const id = 'c' + Math.random().toString(36).slice(2, 7);
   let tiles = '';
   for (let y = -1; y < 5; y++) for (let x = -1; x < 5; x++) {

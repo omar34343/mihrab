@@ -68,9 +68,15 @@ function coverHTML(rec) {
   const k = coverKey(rec);
   if (k && coverUrls.has(k)) return `<img src="${coverUrls.get(k)}" alt="">`;
   if (rec.coverStyle !== 'pattern') return posterSVG({ title: coverTitle(rec), reciter: reciterName(rec.reciterId), photo: reciterPhotoUrl(rec.reciterId), square: true });
-  const sub = rec.ranges?.find((r) => r.s !== 1) || rec.ranges?.[0];
-  const subtitle = sub ? (sub.a1 === 1 && sub.a2 === ayahCount(sub.s) ? 'كاملة' : `الآيات ${arNum(sub.a1)}–${arNum(sub.a2)}`) : '';
-  return coverSVG({ surah: rec.primarySurah, subtitle, palette: rec.palette, seed: hashCode(rec.id) });
+  const name = rec.coverText?.trim() ? rec.coverText.trim().replace(/^سورة\s+/, '') : '';
+  const subtitle = rec.coverSub != null && rec.coverSub !== '' ? rec.coverSub : autoSub(rec);
+  return coverSVG({ surah: rec.primarySurah, name, subtitle, palette: rec.palette, seed: hashCode(rec.id) });
+}
+function autoSub(rec) {
+  const sub = (rec.ranges || []).filter((r) => r.s === rec.primarySurah).sort((a, b) => a.a1 - b.a1);
+  if (!sub.length) return '';
+  const a1 = sub[0].a1, a2 = Math.max(...sub.map((r) => r.a2));
+  return a1 === 1 && a2 === ayahCount(rec.primarySurah) ? 'كاملة' : `الآيات ${arNum(a1)}–${arNum(a2)}`;
 }
 async function preloadCovers(list) {
   const rids = new Set(list.map((r) => r.reciterId));
@@ -889,8 +895,10 @@ function renderTab() {
       <div class="field"><span>نمط الغلاف</span><div class="chips" id="mStyle">
         <button class="chip ${rec.coverStyle !== 'pattern' ? 'on' : ''}" data-st="poster">${icon('image', 15)} ملصق فاخر بصورة القارئ</button>
         <button class="chip ${rec.coverStyle === 'pattern' ? 'on' : ''}" data-st="pattern">${icon('grid', 15)} زخرفة هندسية</button></div></div>
-      <div class="field ${rec.coverStyle === 'pattern' ? 'hidden' : ''}" id="mCoverTextF"><span>النص على الغلاف (اتركه فارغاً لاسم السورة تلقائياً)</span>
+      <div class="field" id="mCoverTextF"><span>النص الرئيسي على الغلاف (اتركه فارغاً لاسم السورة تلقائياً)</span>
         <input class="input" id="mCoverText" placeholder="${esc(coverTitle({ ...rec, coverText: '' }))}" value="${esc(rec.coverText || '')}"></div>
+      <div class="field ${rec.coverStyle === 'pattern' ? '' : 'hidden'}" id="mCoverSubF"><span>النص الصغير أسفل الغلاف (اتركه فارغاً لرقم الآيات تلقائياً)</span>
+        <input class="input" id="mCoverSub" placeholder="${esc(autoSub(rec))}" value="${esc(rec.coverSub || '')}"></div>
       <div class="row"><button class="btn sm" id="mPoster">${icon('download', 16)} تنزيل الملصق (PNG عالي الدقة)</button>
         ${S.reciters.find((x) => x.id === rec.reciterId)?.photo ? '' : `<span class="muted" style="font-size:12.5px">لإضافة صورة القارئ: افتح صفحة القارئ واضغط على صورته.</span>`}</div>
       <div class="field ${rec.coverStyle === 'pattern' ? '' : 'hidden'}" id="mPalF"><span>لون الغلاف المولَّد</span><div class="chips" id="mPal">${[0, 1, 2, 3, 4, 5, 6, 7].map((p) => `<button class="chip ${rec.palette === p ? 'on' : ''}" data-p="${p}" style="width:34px;padding:0;justify-content:center"><span style="width:16px;height:16px;border-radius:50%;background:${['#1c6049', '#5f4320', '#1f4d6b', '#523462', '#3b5729', '#6a3232', '#22585a', '#3a3a46'][p]}"></span></button>`).join('')}</div></div>
@@ -911,6 +919,7 @@ function renderTab() {
       normRec(rec);
       if (rec.autoTitle && rec.surahOverride) { rec.title = 'سورة ' + SURAH_NAMES[rec.surahOverride]; $('#mTitle').value = rec.title; }
       $('#mCoverText').placeholder = coverTitle({ ...rec, coverText: '' });
+      $('#mCoverSub').placeholder = autoSub(rec);
       modalState.persist(); refreshCover();
     });
     $('#mStyle').onclick = (e) => {
@@ -918,9 +927,10 @@ function renderTab() {
       rec.coverStyle = c.dataset.st; modalState.persist(); refreshCover();
       $$('#mStyle .chip').forEach((x) => x.classList.toggle('on', x === c));
       $('#mPalF').classList.toggle('hidden', rec.coverStyle !== 'pattern');
-      $('#mCoverTextF').classList.toggle('hidden', rec.coverStyle === 'pattern');
+      $('#mCoverSubF').classList.toggle('hidden', rec.coverStyle !== 'pattern');
     };
     $('#mCoverText').addEventListener('input', (e) => { rec.coverText = e.target.value; modalState.persist(); refreshCover(); });
+    $('#mCoverSub').addEventListener('input', (e) => { rec.coverSub = e.target.value; modalState.persist(); refreshCover(); });
     $('#mPoster').onclick = async () => {
       const b = $('#mPoster'); b.disabled = true;
       try {
