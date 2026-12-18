@@ -57,8 +57,9 @@ async function loadAll() {
   S.recs = await db.all('recitations');
   const st = await getSetting('settings');
   if (st) S.settings = { ...S.settings, ...st, defaultOpts: { ...DEFAULT_OPTS, ...(st.defaultOpts || {}) } };
+  S.settings.onResolved = () => saveSettings();
 }
-const saveSettings = () => setSetting('settings', S.settings);
+const saveSettings = () => { const { onResolved, ...st } = S.settings; return setSetting('settings', st); };
 async function ensureReciter(name) {
   name = name.trim();
   let r = S.reciters.find((x) => normAr(x.name) === normAr(name));
@@ -430,6 +431,7 @@ async function startJob() {
     const res = await analyze(job.file, S.settings, (u) => {
       if (u.stage !== job.stage) { job.stage = u.stage; }
       job.p = u.p || 0; job.eta = u.eta; job.device = u.device || job.device; job.total = u.total;
+      if (u.trying) job.trying = u.trying;
       if (u.last !== undefined && u.last) job.feed.push(u.last);
       if (u.count) job.count = u.count;
       if (location.hash.startsWith('#/upload')) updateProgress();
@@ -465,7 +467,8 @@ function updateProgress() {
   st.innerHTML = STAGES.map(([k, t], i) => `<div class="stage ${i < idx ? 'done' : i === idx ? 'active' : ''}"><span class="dot">${i < idx ? icon('check', 16) : ''}</span><span>${t}</span>${i === idx && (k === 'asr' || k === 'model') ? `<span class="pct">${Math.round(job.p * 100)}٪</span>` : ''}</div>`).join('');
   const overall = (idx + (job.stage === 'asr' || job.stage === 'model' ? job.p : 0)) / STAGES.length;
   $('#pbar').style.width = overall * 100 + '%';
-  $('#pinfo').textContent = job.stage === 'model' ? (job.total ? `تحميل النموذج لأول مرة (${fmtBytes(job.total)}) — يُحفظ لاحقاً على جهازك` : 'تحميل النموذج…')
+  const tryLabel = job.trying ? ` · ${job.trying.model.split('/')[1]} (${job.trying.device === 'webgpu' ? 'GPU' : 'CPU'} ${job.trying.dtype})` : '';
+  $('#pinfo').textContent = job.stage === 'model' ? (job.total ? `تحميل النموذج (${fmtBytes(job.total)}) — يُحفظ لاحقاً على جهازك${tryLabel}` : 'تجهيز النموذج…' + tryLabel)
     : job.stage === 'asr' ? `المقطع ${arNum(job.feed.length)} من ${arNum(job.count || 0)}${job.device ? ' · ' + ({ webgpu: 'معالج الرسوميات', wasm: 'المعالج المركزي', cloud: 'سحابي' }[job.device] || job.device) : ''}` : '';
   $('#peta').textContent = job.stage === 'asr' && job.eta > 0 ? `متبقٍّ تقريباً ${fmtTime(job.eta)}` : '';
   const feed = $('#feed');
@@ -878,8 +881,8 @@ async function viewSettings() {
       $('#warm').onclick = async () => {
         const b = $('#warm'); b.disabled = true;
         try {
-          const inf = await warmup(S.settings, (p, t) => ($('#warmInfo').textContent = `${Math.round(p * 100)}٪ من ${fmtBytes(t)}`));
-          $('#warmInfo').textContent = `جاهز (${inf.device === 'webgpu' ? 'معالج الرسوميات' : 'المعالج المركزي'})`;
+          const inf = await warmup(S.settings, (p, t, tr) => ($('#warmInfo').textContent = tr ? `تجربة ${tr.model.split('/')[1]} (${tr.device === 'webgpu' ? 'GPU' : 'CPU'})…` : `${Math.round(p * 100)}٪ من ${fmtBytes(t)}`));
+          $('#warmInfo').textContent = `جاهز: ${inf.model.split('/')[1]} على ${inf.device === 'webgpu' ? 'معالج الرسوميات' : 'المعالج المركزي'}`;
         } catch (err) { $('#warmInfo').textContent = 'فشل: ' + err.message; }
         b.disabled = false;
       };

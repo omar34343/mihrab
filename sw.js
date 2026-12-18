@@ -1,5 +1,5 @@
 // تخزين واجهة التطبيق للعمل دون اتصال
-const CACHE = 'mihrab-v1';
+const CACHE = 'mihrab-v2';
 const SHELL = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/audio.js', 'js/engine.js', 'js/quran.js', 'js/db.js', 'js/player.js',
   'js/icons.js', 'js/cover.js', 'js/asr-worker.js', 'js/mp3-worker.js', 'js/vendor/lamejs.js', 'data/quran.json', 'assets/icon.svg', 'manifest.webmanifest'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });

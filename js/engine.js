@@ -13,8 +13,8 @@ export const DEFAULT_OPTS = {
 };
 
 export const ENGINES = {
-  basira: { label: 'ترتيل (Whisper Base مدرَّب على القرآن)', model: 'iqbalaesthetic/Basira', note: 'متخصص بالتلاوة — حجمه نحو 100 ميغابايت ويُحمَّل مرة واحدة' },
-  small: { label: 'Whisper Small (عام متعدد اللغات)', model: 'onnx-community/whisper-small', note: 'نموذج عام أكبر — أبطأ وأقل دقة في القرآن' },
+  basira: { label: 'ترتيل — نموذج مدرَّب على القرآن (تلقائي)', model: 'auto', note: 'يختار تلقائياً أفضل نسخة تعمل على جهازك ويحفظها — يُحمَّل مرة واحدة' },
+  small: { label: 'Whisper Small (عام متعدد اللغات)', model: 'small', note: 'نموذج عام أكبر — أبطأ وأقل دقة في القرآن' },
   openai: { label: 'خدمة سحابية (OpenAI Whisper)', model: 'whisper-1', note: 'أسرع على الجوال — يتطلب مفتاح API خاصاً بك، ويُرسل الصوت للخدمة' },
 };
 
@@ -25,14 +25,15 @@ export const KIND_LABELS = {
 
 // ——— التفريغ المحلي ———
 class LocalASR {
-  constructor(model, device) { this.model = model; this.device = device; this.w = null; this.pending = new Map(); this.n = 0; }
+  constructor(engine, device, prefer) { this.engine = engine; this.device = device; this.prefer = prefer; this.w = null; this.pending = new Map(); this.n = 0; }
   init(onProgress) {
     this.w = new Worker(new URL('./asr-worker.js', import.meta.url), { type: 'module' });
     const files = {};
     return new Promise((resolve, reject) => {
       this.w.onmessage = (e) => {
         const m = e.data;
-        if (m.type === 'progress') {
+        if (m.type === 'trying') { for (const k in files) delete files[k]; onProgress?.(0, 0, m); }
+        else if (m.type === 'progress') {
           files[m.file] = [m.loaded, m.total];
           let l = 0, t = 0; for (const [a, b] of Object.values(files)) { l += a; t += b; }
           onProgress?.(l / t, t);
@@ -40,7 +41,7 @@ class LocalASR {
         else if (m.type === 'error') reject(new Error(m.message));
       };
       this.w.onerror = (e) => reject(new Error(e.message || 'تعذّر تشغيل عامل التفريغ'));
-      this.w.postMessage({ type: 'load', model: this.model, device: this.device });
+      this.w.postMessage({ type: 'load', engine: this.engine, device: this.device, prefer: this.prefer });
     });
   }
   onMsg(e) {
@@ -83,10 +84,17 @@ class CloudASR {
 let cachedASR = null;
 async function getASR(settings, onProgress) {
   const key = settings.engine + '|' + settings.device + '|' + (settings.engine === 'openai' ? settings.openaiKey : '');
+  if (cachedASR && cachedASR.key === key && cachedASR.failed) cachedASR = null;
   if (cachedASR && cachedASR.key === key) return cachedASR.asr;
   cachedASR?.asr.dispose();
-  const asr = settings.engine === 'openai' ? new CloudASR(settings.openaiKey) : new LocalASR(ENGINES[settings.engine]?.model || ENGINES.basira.model, settings.device || 'auto');
-  const info = await asr.init(onProgress);
+  const asr = settings.engine === 'openai' ? new CloudASR(settings.openaiKey) : new LocalASR(settings.engine === 'small' ? 'small' : 'auto', settings.device || 'auto', settings.resolvedModel?.[settings.engine + '|' + (settings.device || 'auto')]);
+  let info;
+  try { info = await asr.init(onProgress); }
+  catch (err) { asr.dispose(); cachedASR = null; throw err; }
+  if (info?.key && settings.engine !== 'openai') {
+    settings.resolvedModel = { ...(settings.resolvedModel || {}), [settings.engine + '|' + (settings.device || 'auto')]: info.key };
+    settings.onResolved?.();
+  }
   asr.info = info;
   cachedASR = { key, asr };
   return asr;
@@ -104,7 +112,7 @@ export async function analyze(file, settings, report, signal) {
   await loadQuran();
   buildIndex();
   step('model', 0);
-  const asr = await getASR(settings, (p, total) => step('model', p, { total }));
+  const asr = await getASR(settings, (p, total, trying) => step('model', p, { total, trying }));
   step('asr', 0, { device: asr.info?.device });
 
   const segs = vad.segments.map((s, i) => ({ i, t0: +s.t0.toFixed(2), t1: +s.t1.toFixed(2) }));
