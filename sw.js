@@ -1,5 +1,5 @@
 // تخزين واجهة التطبيق للعمل دون اتصال
-const CACHE = 'mihrab-v10';
+const CACHE = 'mihrab-v11';
 const SHELL = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/audio.js', 'js/engine.js', 'js/quran.js', 'js/db.js', 'js/player.js',
   'js/icons.js', 'js/cover.js', 'js/asr-worker.js', 'js/mp3-worker.js', 'js/vendor/lamejs.js', 'js/vendor/supabase.js', 'js/cloud.js', 'js/config.js', 'js/export.js', 'js/poster.js', 'data/quran.json', 'assets/icon.svg', 'manifest.webmanifest'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
@@ -8,5 +8,5 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
   // الشبكة أولاً ثم النسخة المخزنة، ليبقى التطبيق محدَّثاً
-  e.respondWith(fetch(e.request).then((r) => { const copy = r.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); return r; }).catch(() => caches.match(e.request)));
+  e.respondWith(fetch(e.request, { cache: 'no-cache' }).then((r) => { const copy = r.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); return r; }).catch(() => caches.match(e.request)));
 });

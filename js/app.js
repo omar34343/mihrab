@@ -1524,5 +1524,13 @@ player.addEventListener('loading', (e) => {
   // تحديث تلقائي عند العودة للتبويب أو الاتصال بالإنترنت
   document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - S.sync.at > 15000) refreshFromCloud(); });
   window.addEventListener('online', () => refreshFromCloud());
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => reg.update()).catch(() => {});
+    // عند نزول تحديث جديد: إعادة تحميل الصفحة مرة واحدة تلقائياً (إن لم تكن هناك معالجة جارية)
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (reloaded || (job && (job.status === 'running' || job.status === 'review' || job.status === 'saving'))) return;
+      reloaded = true; location.reload();
+    });
+  }
 })();
