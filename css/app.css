@@ -446,3 +446,12 @@ body.no-nav { --nav-h: 0px; }
 .avatar-edit { position: relative; cursor: pointer; padding: 0; }
 .avatar-edit span { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,.45); color: #fff; opacity: 0; transition: .2s; border-radius: 50%; }
 .avatar-edit:hover span { opacity: 1; }
+
+.pl-group { display: flex; align-items: center; gap: 8px; padding: 10px 16px; background: var(--surface2); border-bottom: 1px solid var(--line2); color: var(--gold2); font-size: 14px; }
+.pl-group b { font-family: var(--display); font-size: 17px; }
+.pl-group span { color: var(--muted); font-size: 12.5px; margin-inline-start: auto; }
+.pl-group:hover { background: var(--surface3); }
+.range-badge { display: inline-flex; height: 22px; align-items: center; padding: 0 9px; border-radius: 7px; background: rgba(216,181,106,.14); color: var(--gold2); font-size: 12px; font-weight: 600; vertical-align: middle; }
+.cov-bar { position: relative; height: 16px; border-radius: 8px; background: var(--bg2); border: 1px solid var(--line2); overflow: hidden; margin-top: 10px; }
+.cov-bar i { position: absolute; top: 2px; bottom: 2px; border-radius: 5px; background: linear-gradient(90deg, var(--gold), var(--gold2)); opacity: .85; }
+.eyebrow a { display: inline-flex; gap: 6px; align-items: center; }

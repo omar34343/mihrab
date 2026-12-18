@@ -72,12 +72,25 @@ function coverHTML(rec) {
   const subtitle = rec.coverSub != null && rec.coverSub !== '' ? rec.coverSub : autoSub(rec);
   return coverSVG({ surah: rec.primarySurah, name, subtitle, palette: rec.palette, seed: hashCode(rec.id) });
 }
-function autoSub(rec) {
-  const sub = (rec.ranges || []).filter((r) => r.s === rec.primarySurah).sort((a, b) => a.a1 - b.a1);
-  if (!sub.length) return '';
-  const a1 = sub[0].a1, a2 = Math.max(...sub.map((r) => r.a2));
-  return a1 === 1 && a2 === ayahCount(rec.primarySurah) ? 'كاملة' : `الآيات ${arNum(a1)}–${arNum(a2)}`;
+// نطاق الآيات الفعلي للتلاوة: من تحديد المستخدم (كاملة أو من–إلى) وإلا من الاكتشاف التلقائي
+function effRange(rec) {
+  const s = rec.primarySurah; if (!s) return null;
+  const n = ayahCount(s), ar = rec.ayahRange;
+  if (ar?.full) return { s, a1: 1, a2: n, full: true };
+  if (ar?.a1) return { s, a1: ar.a1, a2: Math.min(n, ar.a2 || ar.a1), full: ar.a1 === 1 && ar.a2 >= n };
+  const sub = (rec.ranges || []).filter((r) => r.s === s);
+  if (!sub.length) return null;
+  const a1 = Math.min(...sub.map((r) => r.a1)), a2 = Math.max(...sub.map((r) => r.a2));
+  return { s, a1, a2, full: a1 === 1 && a2 === n };
 }
+const rangeText = (r) => (!r ? '' : r.full ? 'كاملة' : r.a1 === r.a2 ? `الآية ${arNum(r.a1)}` : `الآيات ${arNum(r.a1)}–${arNum(r.a2)}`);
+function autoSub(rec) {
+  const r = effRange(rec);
+  if (!r) return '';
+  return r.full && rec.ayahRange?.full ? '' : rangeText(r);
+}
+// عنوان تلقائي من السورة والنطاق
+const rangeTitle = (rec) => { const r = effRange(rec); return !r ? rec.title : r.full ? `سورة ${SURAH_NAMES[r.s]}` : `${SURAH_NAMES[r.s]} ${r.a1 === r.a2 ? arNum(r.a1) : arNum(r.a1) + '–' + arNum(r.a2)}`; };
 async function preloadCovers(list) {
   const rids = new Set(list.map((r) => r.reciterId));
   await Promise.all([...list.filter((r) => r.files?.cover).map(ensureCoverUrl), ...S.reciters.filter((r) => rids.has(r.id)).map(ensureReciterPhoto)]);
@@ -86,7 +99,11 @@ async function preloadCovers(list) {
 // ——— البيانات ———
 const sortReciters = () => S.reciters.sort((a, b) => a.name.localeCompare(b.name, 'ar'));
 // السورة الرئيسية والترتيب: من اختيار المستخدم إن وُجد، وإلا الأكثر آيات
-function normRec(r) { const p = primaryOf(r.ranges, r.surahOverride); r.primarySurah = p.primary; r.sortKey = p.sortKey; return r; }
+function normRec(r) {
+  const p = primaryOf(r.ranges, r.surahOverride); r.primarySurah = p.primary; r.sortKey = p.sortKey;
+  const er = effRange(r); if (er) r.sortKey = er.s * 1000 + er.a1;
+  return r;
+}
 function applyLists(l) { S.reciters = l.reciters || []; S.recs = (l.recs || []).map(normRec); sortReciters(); }
 // السحابة هي المصدر: نعرض النسخة المؤقتة فوراً ثم نستبدلها بأحدث نسخة من الخادم
 S.sync = { state: 'idle', error: null, at: 0 };
@@ -144,6 +161,7 @@ function route(scroll = true) {
   if (!cloud.user) return viewAuth();
   if (h.startsWith('#/reciters')) return viewReciters();
   if (h.startsWith('#/reciter/')) return viewReciter(decodeURIComponent(h.split('/')[2]));
+  if (h.startsWith('#/surah/')) { const [, , rid, sn] = h.split('/'); return viewSurah(decodeURIComponent(rid), +sn); }
   if (h.startsWith('#/upload')) return viewUpload();
   if (h.startsWith('#/settings')) return viewSettings();
   return viewArchive();
@@ -370,12 +388,13 @@ async function viewReciter(id) {
       <button class="btn danger" id="delR">${icon('trash', 18)}</button>
     </div>
   </div>
-  <div class="section-title"><h2>قائمة التشغيل</h2><small>بترتيب المصحف</small></div>
+  <div class="section-title"><h2>قائمة التشغيل</h2><small>بترتيب المصحف — اضغط اسم السورة لعرض تسجيلاتها ودمجها</small></div>
   ${list.length ? `<div class="playlist" id="pl">${list.map((x, i) => `
+    ${x.primarySurah && x.primarySurah !== list[i - 1]?.primarySurah ? `<a class="pl-group" href="#/surah/${r.id}/${x.primarySurah}">${icon('book', 16)}<b>${arNum(x.primarySurah)}. سورة ${SURAH_NAMES[x.primarySurah]}</b><span>${arNum(list.filter((y) => y.primarySurah === x.primarySurah).length)} تسجيل</span>${icon('chevron', 16)}</a>` : ''}
     <div class="pl-row ${player.isCurrent(x.id) ? 'playing' : ''}" data-id="${x.id}">
       <div class="pl-num">${arNum(i + 1)}</div>
       <button class="pl-cover" data-act="open" aria-label="فتح">${coverHTML(x)}</button>
-      <div style="min-width:0"><div class="pl-title">${esc(x.title)}</div>
+      <div style="min-width:0"><div class="pl-title">${esc(x.title)}${effRange(x) ? ` <span class="range-badge">${rangeText(effRange(x))}</span>` : ''}</div>
         <div class="pl-sub">${x.nickname ? `<span style="color:var(--gold2);font-family:var(--display);font-size:14px">${esc(x.nickname)}</span>` : ''}${(x.maqamat || []).map((m) => `<span class="tag maqam">${esc(m)}</span>`).join('')}</div></div>
       <div class="pl-dur">${fmtTime(x.duration)}</div>
       <button class="round-btn ${player.isCurrent(x.id) && player.playing ? 'on' : ''}" data-act="play" aria-label="تشغيل">${icon(player.isCurrent(x.id) && player.playing ? 'pause' : 'play', 18)}</button>
@@ -887,6 +906,17 @@ function renderTab() {
       <div class="field"><span>السورة (تحدد الغلاف والترتيب في المصحف)</span>
         <select class="input" id="mSurah"><option value="">تلقائي — ${auto ? arNum(auto) + '. ' + SURAH_NAMES[auto] : 'غير محددة'}</option>
         ${SURAH_NAMES.slice(1).map((n, i) => `<option value="${i + 1}" ${rec.surahOverride === i + 1 ? 'selected' : ''}>${arNum(i + 1)}. ${n}</option>`).join('')}</select></div>
+      <div class="field"><span>الآيات في هذا التسجيل</span>
+        <div class="chips" id="mRangeMode">
+          <button class="chip ${!rec.ayahRange ? 'on' : ''}" data-rm="auto">تلقائي</button>
+          <button class="chip ${rec.ayahRange?.full ? 'on' : ''}" data-rm="full">السورة كاملة</button>
+          <button class="chip ${rec.ayahRange?.a1 ? 'on' : ''}" data-rm="custom">تحديد من–إلى</button>
+        </div>
+        <div class="row ${rec.ayahRange?.a1 ? '' : 'hidden'}" id="mRangeBox" style="margin-top:8px">
+          <span class="muted">من الآية</span><input class="input" type="number" min="1" id="mA1" style="width:96px" value="${rec.ayahRange?.a1 || effRange(rec)?.a1 || 1}">
+          <span class="muted">إلى</span><input class="input" type="number" min="1" id="mA2" style="width:96px" value="${rec.ayahRange?.a2 || effRange(rec)?.a2 || 1}">
+          <span class="muted" id="mAN">من ${arNum(rec.primarySurah ? ayahCount(rec.primarySurah) : 0)} آية</span>
+        </div></div>
       <div class="field"><span>المقام</span><div class="chips" id="mM">${[...MAQAMAT, ...customMaq].map((m) => `<button class="chip ${(rec.maqamat || []).includes(m) ? 'on' : ''}" data-v="${esc(m)}">${esc(m)}</button>`).join('')}
         <button class="chip" id="addMaq">${icon('plus', 14)} مقام آخر</button></div></div>
       <div class="field"><span>نوع التلاوة والتصنيفات</span><div class="chips" id="mT">${[...TYPES, ...customTags].map((m) => `<button class="chip ${(rec.tags || []).includes(m) ? 'on' : ''}" data-v="${esc(m)}">${esc(m)}</button>`).join('')}
@@ -914,14 +944,34 @@ function renderTab() {
     $('#addTag').onclick = () => { const v = prompt('التصنيف'); if (v?.trim()) { rec.tags = [...new Set([...(rec.tags || []), v.trim()])]; modalState.persist(); renderTab(); } };
     $('#mNotes').addEventListener('input', (e) => { rec.notes = e.target.value; modalState.persist(); });
     const refreshCover = () => { if (!rec.files?.cover) $('#mCover').firstElementChild.outerHTML = coverHTML(rec); };
-    $('#mSurah').addEventListener('change', (e) => {
-      rec.surahOverride = e.target.value ? +e.target.value : null;
+    const afterRange = () => {
       normRec(rec);
-      if (rec.autoTitle && rec.surahOverride) { rec.title = 'سورة ' + SURAH_NAMES[rec.surahOverride]; $('#mTitle').value = rec.title; }
+      if (rec.autoTitle !== false) { rec.title = rangeTitle(rec); $('#mTitle').value = rec.title; }
       $('#mCoverText').placeholder = coverTitle({ ...rec, coverText: '' });
       $('#mCoverSub').placeholder = autoSub(rec);
+      $('#mAN').textContent = `من ${arNum(rec.primarySurah ? ayahCount(rec.primarySurah) : 0)} آية`;
       modalState.persist(); refreshCover();
+    };
+    $('#mSurah').addEventListener('change', (e) => {
+      rec.surahOverride = e.target.value ? +e.target.value : null;
+      if (rec.ayahRange?.a1) rec.ayahRange = null, $$('#mRangeMode .chip').forEach((x) => x.classList.toggle('on', x.dataset.rm === 'auto')), $('#mRangeBox').classList.add('hidden');
+      afterRange();
     });
+    $('#mRangeMode').onclick = (e) => {
+      const c = e.target.closest('[data-rm]'); if (!c) return;
+      $$('#mRangeMode .chip').forEach((x) => x.classList.toggle('on', x === c));
+      $('#mRangeBox').classList.toggle('hidden', c.dataset.rm !== 'custom');
+      if (c.dataset.rm === 'auto') rec.ayahRange = null;
+      else if (c.dataset.rm === 'full') rec.ayahRange = { full: true };
+      else rec.ayahRange = { a1: Math.max(1, +$('#mA1').value || 1), a2: Math.max(1, +$('#mA2').value || 1) };
+      afterRange();
+    };
+    const onNum = () => {
+      const n = rec.primarySurah ? ayahCount(rec.primarySurah) : 999;
+      let a1 = Math.min(n, Math.max(1, +$('#mA1').value || 1)), a2 = Math.min(n, Math.max(a1, +$('#mA2').value || a1));
+      rec.ayahRange = { a1, a2 }; afterRange();
+    };
+    $('#mA1').addEventListener('change', onNum); $('#mA2').addEventListener('change', onNum);
     $('#mStyle').onclick = (e) => {
       const c = e.target.closest('[data-st]'); if (!c) return;
       rec.coverStyle = c.dataset.st; modalState.persist(); refreshCover();
@@ -1051,6 +1101,131 @@ function renderTab() {
       closeModal();
     };
   }
+}
+
+// ——— صفحة السورة: كل تسجيلات القارئ لهذه السورة، مرتبة بالآيات، مع الدمج ———
+async function viewSurah(rid, sn) {
+  const r = S.reciters.find((x) => x.id === rid);
+  if (!r || !SURAH_NAMES[sn]) { location.hash = '#/reciters'; return; }
+  const list = S.recs.filter((x) => x.reciterId === rid && x.primarySurah === sn)
+    .sort((a, b) => (effRange(a)?.a1 ?? 1e9) - (effRange(b)?.a1 ?? 1e9) || a.createdAt - b.createdAt);
+  await preloadCovers(list);
+  const n = ayahCount(sn);
+  const have = new Uint8Array(n + 1);
+  list.forEach((x) => { const er = effRange(x); if (er) for (let a = er.a1; a <= er.a2; a++) have[a] = 1; });
+  const covered = have.reduce((a, v) => a + v, 0);
+  const total = list.reduce((a, x) => a + x.duration, 0);
+  // شريط التغطية: مقاطع متصلة
+  const bars = list.map((x, i) => { const er = effRange(x); if (!er) return ''; return `<i style="right:${((er.a1 - 1) / n) * 100}%;width:${Math.max(0.6, ((er.a2 - er.a1 + 1) / n) * 100)}%" title="التسجيل ${arNum(i + 1)}: ${rangeText(er)}"></i>`; }).join('');
+  view.innerHTML = `
+  <div class="page-head fade-in"><div><div class="eyebrow"><a href="#/reciter/${r.id}">${icon('back', 15)} ${esc(r.name)}</a></div>
+    <h1>${arNum(sn)}. سورة ${SURAH_NAMES[sn]}</h1>
+    <p>${arNum(list.length)} تسجيل · ${fmtTime(total)} · مسجَّل ${arNum(covered)} من ${arNum(n)} آية${covered === n ? ' — السورة كاملة' : ''}</p></div>
+    <div class="spacer"></div>
+    <button class="btn primary" id="sPlay" ${list.length ? '' : 'disabled'}>${icon('play', 18)} تشغيل بالترتيب</button>
+    <button class="btn" id="sMerge" ${list.length > 1 ? '' : 'disabled'}>${icon('wave', 18)} دمج في تسجيل واحد</button></div>
+  <div class="panel fade-in" style="margin-bottom:16px"><div class="row" style="justify-content:space-between"><b>تغطية الآيات</b><small class="muted">${arNum(1)} ← ${arNum(n)}</small></div>
+    <div class="cov-bar">${bars}</div>
+    ${covered < n ? `<p class="muted" style="font-size:13px;margin:8px 0 0">الآيات غير المسجّلة: ${missingText(have, n)}</p>` : ''}</div>
+  <div class="playlist" id="pl">${list.map((x, i) => { const er = effRange(x); return `
+    <div class="pl-row ${player.isCurrent(x.id) ? 'playing' : ''}" data-id="${x.id}">
+      <div class="pl-num">${arNum(i + 1)}</div>
+      <button class="pl-cover" data-act="open">${coverHTML(x)}</button>
+      <div style="min-width:0"><div class="pl-title">التسجيل ${arNum(i + 1)}: ${er ? rangeText(er) : 'نطاق غير محدد'}${x.merged ? ' <span class="range-badge">مدمج</span>' : ''}</div>
+        <div class="pl-sub"><span>${esc(x.title)}</span>${x.nickname ? `<span style="color:var(--gold2)">${esc(x.nickname)}</span>` : ''}${(x.maqamat || []).map((m) => `<span class="tag maqam">${esc(m)}</span>`).join('')}</div></div>
+      <div class="pl-dur">${fmtTime(x.duration)}</div>
+      <button class="round-btn" data-act="play">${icon(player.isCurrent(x.id) && player.playing ? 'pause' : 'play', 18)}</button>
+    </div>`; }).join('')}</div>
+  <p class="muted" style="font-size:13px;margin-top:12px">لتغيير نطاق أي تسجيل: افتحه ثم «الآيات في هذا التسجيل» في تبويب التصنيف.</p>`;
+  $('#sPlay').onclick = () => playFrom(list, list[0].id);
+  $('#pl').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-act]'), row = e.target.closest('.pl-row'); if (!row) return;
+    if (b?.dataset.act === 'open') return openModal(row.dataset.id);
+    playFrom(list, row.dataset.id);
+  });
+  $('#sMerge').onclick = () => mergeSurah(r, sn, list);
+}
+function missingText(have, n) {
+  const out = []; let a = 1;
+  while (a <= n) { if (have[a]) { a++; continue; } let b = a; while (b + 1 <= n && !have[b + 1]) b++; out.push(a === b ? arNum(a) : `${arNum(a)}–${arNum(b)}`); a = b + 1; }
+  return out.slice(0, 12).join('، ') + (out.length > 12 ? '…' : '');
+}
+
+async function mergeSurah(reciter, sn, list) {
+  const back = document.createElement('div');
+  back.className = 'modal-back';
+  back.innerHTML = `<div class="modal" style="width:min(560px,100%)"><div class="tab-body stack">
+    <h2 style="font-family:var(--display);font-size:26px;margin:0">دمج تسجيلات سورة ${SURAH_NAMES[sn]}</h2>
+    <p class="muted" style="margin:0">ستُدمج ${arNum(list.length)} تسجيلات بترتيب الآيات في تسجيل واحد جديد:</p>
+    <div class="missing-box">${list.map((x, i) => `<div>${arNum(i + 1)}. ${rangeText(effRange(x)) || esc(x.title)} — ${fmtTime(x.duration)}</div>`).join('')}</div>
+    <label class="toggle" style="border:0"><span class="tx"><b>حذف التسجيلات الأصلية بعد الدمج</b><small>يبقى التسجيل المدمج فقط. لا يمكن التراجع.</small></span><span class="switch"><input type="checkbox" id="mgDel"><i></i></span></label>
+    <div class="row"><button class="btn primary" id="mgGo" style="flex:1">${icon('wave', 18)} دمج الآن</button><button class="btn" id="mgCancel">إلغاء</button></div>
+    <div class="bar hidden" id="mgBar"><i></i></div><div class="upload-status" id="mgSt"></div></div></div>`;
+  document.body.appendChild(back);
+  let busy = false;
+  $('#mgCancel', back).onclick = () => { if (!busy) back.remove(); };
+  $('#mgGo', back).onclick = async () => {
+    busy = true;
+    const bar = $('#mgBar', back), st = $('#mgSt', back), del = $('#mgDel', back).checked;
+    $('#mgGo', back).disabled = true; bar.classList.remove('hidden');
+    const setP = (p, t) => { bar.firstElementChild.style.width = Math.round(p * 100) + '%'; st.className = 'upload-status'; st.textContent = t; };
+    try {
+      const { outMap } = await import('./export.js');
+      const { computePeaks } = await import('./audio.js');
+      const gap = Math.round(WORK_RATE * 0.7), fade = Math.round(WORK_RATE * 0.02);
+      const parts = [];
+      for (const [i, x] of list.entries()) {
+        setP(i / list.length * 0.5, `تحميل التسجيل ${arNum(i + 1)} من ${arNum(list.length)}…`);
+        const b = await cloud.getFile(x, 'out');
+        if (!b) throw new Error(`ملف «${x.title}» غير موجود`);
+        parts.push(await decodeToMono(b, WORK_RATE));
+      }
+      setP(0.55, 'جارٍ الدمج…');
+      const totalLen = parts.reduce((a, p) => a + p.length, 0) + gap * (parts.length - 1);
+      const out = new Float32Array(totalLen);
+      const segments = [];
+      let w = 0, segI = 0;
+      parts.forEach((p, k) => {
+        for (let i = 0; i < p.length; i++) { let g = 1; if (i < fade) g = i / fade; else if (i > p.length - fade) g = (p.length - i) / fade; out[w + i] = p[i] * g; }
+        // نقل المقاطع إلى خط الزمن الجديد (لتعمل خاصية التصدير بالسور)
+        const src = list[k], map = src.merged ? new Map(src.segments.map((s) => [s.i, [s.t0, s.t1]])) : outMap(src);
+        const off = w / WORK_RATE;
+        for (const s of src.segments) { const pos = map.get(s.i); if (!pos) continue; segments.push({ ...s, i: segI++, t0: +(pos[0] + off).toFixed(3), t1: +(pos[1] + off).toFixed(3), keep: true, cutAt: null, mistake: null, mistakeGap: null }); }
+        w += p.length + (k < parts.length - 1 ? gap : 0);
+      });
+      setP(0.65, 'جارٍ ضغط الصوت…');
+      const mp3 = await encodeMp3(out, WORK_RATE, (q) => setP(0.65 + q * 0.15, 'جارٍ ضغط الصوت…'), 64);
+      const rs = list.map(effRange).filter(Boolean);
+      const a1 = Math.min(...rs.map((x) => x.a1)), a2 = Math.max(...rs.map((x) => x.a2));
+      const rec = {
+        id: uid(), reciterId: reciter.id, merged: true, mergedFrom: list.map((x) => x.id),
+        surahOverride: sn, ayahRange: a1 === 1 && a2 === ayahCount(sn) ? { full: true } : { a1, a2 },
+        title: '', autoTitle: true, nickname: list.find((x) => x.nickname)?.nickname || '',
+        maqamat: [...new Set(list.flatMap((x) => x.maqamat || []))], tags: [...new Set(list.flatMap((x) => x.tags || []))],
+        ranges: list.flatMap((x) => (x.ranges || []).filter((y) => y.s === sn)), segments,
+        opts: { ...DEFAULT_OPTS, removeTakbeer: false, removeAdhkar: false, removeFatiha: false, removeSilence: false, reduceNoise: false, fixMistakes: false },
+        duration: totalLen / WORK_RATE, origDuration: totalLen / WORK_RATE, peaks: computePeaks(out),
+        coverStyle: list[0].coverStyle, palette: list[0].palette, coverSub: '',
+        fileName: `سورة ${SURAH_NAMES[sn]} (مدمجة).mp3`, fileSize: mp3.size, createdAt: Date.now(),
+        notes: 'دمج من: ' + list.map((x) => rangeText(effRange(x)) || x.title).join(' + '),
+      };
+      normRec(rec); rec.title = rangeTitle(rec) + ' (مدمجة)';
+      await cloud.saveRecitationCloud(rec, { out: mp3 }, (q) => setP(0.8 + q * 0.18, `جارٍ الرفع ${Math.round(q * 100)}٪`));
+      S.recs.push(rec);
+      if (del) {
+        setP(0.99, 'حذف التسجيلات الأصلية…');
+        for (const x of list) { player.stopIf(x.id); await cloud.deleteRecitationCloud(x); S.recs = S.recs.filter((y) => y.id !== x.id); }
+      }
+      busy = false; back.remove();
+      toast('تم الدمج: ' + rec.title);
+      viewSurah(reciter.id, sn);
+      openModal(rec.id);
+    } catch (err) {
+      console.error(err); busy = false;
+      st.className = 'upload-status err'; st.textContent = 'تعذّر الدمج: ' + cloud.errText(err);
+      $('#mgGo', back).disabled = false;
+    }
+  };
 }
 
 // ——— تصدير المصحف مرتّباً بالسور ———
