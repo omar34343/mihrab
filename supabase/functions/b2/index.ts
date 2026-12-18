@@ -3,6 +3,8 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
 import { AwsClient } from "npm:aws4fetch@1.0.20";
+import { crypto as stdCrypto } from "jsr:@std/crypto@1";
+import { encodeBase64 } from "jsr:@std/encoding@1/base64";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -72,8 +74,11 @@ Deno.serve(async (req) => {
     }
     if (op === "setup") {
       // تفعيل CORS على الحاوية ليتمكن المتصفح من الرفع والتنزيل مباشرة
+      // Backblaze يشترط ترويسة Content-MD5 لطلب ضبط CORS
+      const bytes = new TextEncoder().encode(CORS_XML);
+      const md5 = encodeBase64(new Uint8Array(await stdCrypto.subtle.digest("MD5", bytes)));
       const r = await aws!.fetch(`${ENDPOINT}/${BUCKET}/?cors`, {
-        method: "PUT", body: CORS_XML, headers: { "Content-Type": "application/xml" },
+        method: "PUT", body: bytes, headers: { "Content-Type": "application/xml", "Content-MD5": md5 },
       });
       const text = await r.text();
       return json({ ok: r.ok, status: r.status, detail: r.ok ? "" : text.slice(0, 400) }, r.ok ? 200 : 502);
