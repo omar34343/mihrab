@@ -2,8 +2,8 @@ import { Mp3Encoder } from './vendor/lamejs.js';
 
 self.onmessage = (e) => {
   try {
-    const { samples, rate } = e.data;
-    const enc = new Mp3Encoder(1, rate, 64);
+    const { samples, rate, kbps = 64 } = e.data;
+    const enc = new Mp3Encoder(1, rate, kbps);
     const block = 1152 * 8;
     const chunks = [];
     const pcm = new Int16Array(block);

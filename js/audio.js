@@ -212,7 +212,7 @@ export function encodeWav(x, rate) {
   return new Blob([buf], { type: 'audio/wav' });
 }
 
-export function encodeMp3(x, rate, onProgress) {
+export function encodeMp3(x, rate, onProgress, kbps = 64) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./mp3-worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = (e) => {
@@ -222,7 +222,7 @@ export function encodeMp3(x, rate, onProgress) {
     };
     worker.onerror = (e) => { worker.terminate(); reject(e); };
     const copy = x.slice();
-    worker.postMessage({ samples: copy, rate }, [copy.buffer]);
+    worker.postMessage({ samples: copy, rate, kbps }, [copy.buffer]);
   });
 }
 

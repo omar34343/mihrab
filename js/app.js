@@ -5,7 +5,7 @@ import { loadQuran, SURAH_NAMES, arNum, ayahCount } from './quran.js';
 import { coverSVG, avatarSVG, hashCode } from './cover.js';
 import { player, drawWave, bindSeek } from './player.js';
 import { analyze, renderRecitation, summarize, autoTitle, keepFn, DEFAULT_OPTS, ENGINES, KIND_LABELS, warmup } from './engine.js';
-import { decodeToMono, fmtTime, WORK_RATE } from './audio.js';
+import { decodeToMono, fmtTime, WORK_RATE, encodeMp3 } from './audio.js';
 
 // ——— الحالة ———
 const S = {
@@ -671,8 +671,18 @@ async function saveJob() {
       fileName: job.file.name, fileSize: job.file.size, createdAt: Date.now(), engine: S.settings.engine,
     };
     if (job.recId) rec.id = job.recId; else job.recId = rec.id; // نفس المعرّف عند إعادة المحاولة
-    await cloud.saveRecitationCloud(rec, { orig: S.settings.keepOriginal === false ? null : job.file, out: out.blob }, (p, kind) =>
-      setP(0.3 + p * 0.68, `جارٍ الرفع إلى السحابة ${Math.round(p * 100)}٪ (${kind === 'orig' ? 'الملف الأصلي' : 'التلاوة المعالجة'})`));
+    // نسخة مضغوطة من التسجيل الأصلي (MP3 أحادي 48kbps) — تكفي لإعادة المعالجة وتوفّر المساحة كثيراً
+    let orig = null;
+    if (S.settings.keepOriginal !== false) {
+      if (!job.origCompressed) {
+        const b = await encodeMp3(src, WORK_RATE, (p) => setP(0.3 + p * 0.1, `جارٍ ضغط الملف الأصلي ${Math.round(p * 100)}٪`), 48);
+        job.origCompressed = new File([b], job.file.name.replace(/\.[^.]+$/, '') + '.mp3', { type: 'audio/mpeg' });
+      }
+      orig = job.origCompressed;
+      rec.origCompressed = true;
+    }
+    await cloud.saveRecitationCloud(rec, { orig, out: out.blob }, (p, kind) =>
+      setP(0.4 + p * 0.58, `جارٍ الرفع إلى السحابة ${Math.round(p * 100)}٪ (${kind === 'orig' ? 'الملف الأصلي' : 'التلاوة المعالجة'})`));
     S.recs = S.recs.filter((r) => r.id !== rec.id);
     S.recs.push(rec);
     newJob();
@@ -1014,7 +1024,7 @@ async function viewSettings() {
           <div class="name" style="direction:rtl;text-align:right">${cloud.storageMode() === 'b2' ? `Backblaze B2 — ${esc(cloud.b2Info()?.bucket || '')}` : 'Supabase Storage (١ غيغابايت، ٥٠ ميغابايت للملف)'}</div>
           <small>${cloud.storageMode() === 'b2' ? '١٠ غيغابايت مجاناً · منطقة ' + esc(cloud.b2Info()?.region || '') : 'Backblaze غير مُعدّ بعد — تُستخدم مساحة Supabase'}</small></div></div>
         ${cloud.storageMode() === 'b2' ? `<div class="row" style="margin-top:12px"><button class="btn sm" id="b2Setup">${icon('check', 16)} تفعيل الرفع المباشر (CORS)</button><span class="muted" id="b2Msg" style="font-size:12.5px"></span></div>` : ''}
-        <label class="toggle" style="margin-top:6px"><span class="tic">${icon('file', 19)}</span><span class="tx"><b>حفظ الملف الأصلي في السحابة</b><small>يتيح إعادة المعالجة لاحقاً من أي جهاز. إيقافه يوفّر المساحة كثيراً (تُحفظ التلاوة المعالجة فقط).</small></span>
+        <label class="toggle" style="margin-top:6px"><span class="tic">${icon('file', 19)}</span><span class="tx"><b>حفظ الملف الأصلي في السحابة</b><small>يُحفظ مضغوطاً (نحو ٢٠ ميغابايت للساعة) ليتيح إعادة القص لاحقاً من أي جهاز. إيقافه يحفظ التلاوة المعالجة فقط.</small></span>
           <span class="switch"><input type="checkbox" id="keepOrig" ${S.settings.keepOriginal === false ? '' : 'checked'}><i></i></span></label></div>
       <div class="panel"><h3>${icon('database', 18)} الذاكرة المؤقتة على هذا الجهاز</h3>
         <p class="hint">نسخة مؤقتة للعرض السريع والتشغيل دون إعادة تنزيل — مسحها لا يحذف شيئاً من السحابة.</p>
