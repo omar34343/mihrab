@@ -386,7 +386,7 @@ async function viewReciter(id) {
       <button class="btn primary" id="playAll" ${list.length ? '' : 'disabled'}>${icon('play', 18)} تشغيل الكل</button>
       <button class="btn" id="exportR" ${list.length ? '' : 'disabled'}>${icon('download', 18)} تصدير المصحف</button>
       <button class="btn" id="renameR">${icon('edit', 18)} تعديل الاسم</button>
-      <button class="btn danger" id="delR">${icon('trash', 18)}</button>
+      <button class="btn danger" id="delR" title="حذف القارئ وكل تلاواته">${icon('trash', 18)} حذف القارئ</button>
     </div>
   </div>
   <div class="section-title"><h2>قائمة التشغيل</h2><small>بترتيب المصحف — اضغط اسم السورة لعرض تسجيلاتها ودمجها</small></div>
