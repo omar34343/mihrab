@@ -131,7 +131,11 @@ function xhrUpload(method, url, blob, headers, onProgress, corsHint) {
       if (x.status === 413) msg = 'Payload too large';
       reject(new Error(errText(msg) + ` (HTTP ${x.status})`));
     };
-    x.onerror = () => reject(new Error(corsHint && navigator.onLine ? 'رفض خادم التخزين الرفع من المتصفح — من الإعدادات اضغط «تفعيل الرفع المباشر» ثم أعد المحاولة' : 'تعذّر الاتصال بالخادم أثناء رفع الملف — تحقّق من الإنترنت'));
+    x.onerror = () => {
+      const e = new Error(corsHint && navigator.onLine ? 'رفض خادم التخزين الرفع من المتصفح (إعدادات CORS)' : 'تعذّر الاتصال بالخادم أثناء رفع الملف — تحقّق من الإنترنت');
+      e.cors = !!(corsHint && navigator.onLine);
+      reject(e);
+    };
     x.send(blob);
   });
 }
@@ -149,7 +153,17 @@ async function token() {
 export async function uploadFile(path, blob, onProgress, store = storageMode()) {
   if (store === 'b2') {
     const { url } = await fn({ op: 'put', path });
-    return xhrUpload('PUT', url, blob, { 'Content-Type': blob.type || 'application/octet-stream' }, onProgress, true);
+    try {
+      return await xhrUpload('PUT', url, blob, { 'Content-Type': blob.type || 'application/octet-stream' }, onProgress, true);
+    } catch (err) {
+      if (!err.cors) throw err;
+      // تفعيل CORS تلقائياً ثم إعادة المحاولة مرة واحدة
+      try { await fn({ op: 'setup' }); }
+      catch (e2) { throw new Error('تعذّر تفعيل الرفع المباشر على Backblaze: ' + e2.message); }
+      await new Promise((r) => setTimeout(r, 1500));
+      const { url: u2 } = await fn({ op: 'put', path });
+      return xhrUpload('PUT', u2, blob, { 'Content-Type': blob.type || 'application/octet-stream' }, onProgress, true);
+    }
   }
   const tk = await token();
   await new Promise((resolve, reject) => {

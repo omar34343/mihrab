@@ -433,3 +433,12 @@ body.no-nav { --nav-h: 0px; }
 .save-state.err { color: var(--red); }
 .upload-status { margin-top: 10px; font-size: 13px; color: var(--muted); }
 .upload-status.err { color: var(--red); background: var(--red-soft); padding: 10px 12px; border-radius: 12px; }
+
+/* شبكة السور في التصدير */
+.surah-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(34px, 1fr)); gap: 4px; direction: rtl; }
+.sg { height: 30px; border-radius: 7px; display: grid; place-items: center; font-size: 11.5px; background: var(--surface3); color: var(--faint); font-variant-numeric: tabular-nums; cursor: default; }
+.sg.full { background: var(--green-soft); color: var(--green); font-weight: 600; }
+.sg.partial { background: rgba(216, 181, 106, .16); color: var(--gold2); font-weight: 600; }
+.missing-box { background: var(--bg2); border: 1px solid var(--line2); border-radius: 12px; padding: 10px 14px; font-size: 13px; color: var(--muted); }
+.missing-box summary { cursor: pointer; color: var(--text); font-weight: 600; }
+.missing-box div { margin-top: 6px; }

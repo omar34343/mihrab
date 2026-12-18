@@ -121,7 +121,8 @@ export async function analyze(file, settings, report, signal) {
   const totalDur = segs.reduce((a, s) => a + s.t1 - s.t0, 0) || 1;
   const runOne = async (s) => {
     const a = Math.max(0, Math.floor((s.t0 - 0.15) * ASR_RATE)), b = Math.min(x16.length, Math.floor((s.t1 + 0.2) * ASR_RATE));
-    s.text = await asr.transcribe(x16.slice(a, b));
+    const c = cleanText(await asr.transcribe(x16.slice(a, b)));
+    s.text = c.text; if (c.halluc) s.halluc = true;
     s.energy = rms(x16, ASR_RATE, s.t0, s.t1);
     doneDur += s.t1 - s.t0;
     const el = (performance.now() - t0) / 1000;
@@ -155,7 +156,7 @@ export function labelSegments(segs, db, peakEnergy = 1) {
     if (lastOther >= 0 && lastOther !== lastAny) anchors.push([lastOther, 0.6]);
     if (afterBreak) anchors.push([-1, 0.7]);
     const m = text.trim() ? matchText(text, anchors) : null;
-    const accept = m && m.quality >= 0.5 && (m.matched >= 2 || (m.matched >= 1 && m.score >= 2.5 && m.n <= 2));
+    const accept = m && m.quality >= (s.halluc ? 0.7 : 0.5) && (m.matched >= 2 || (m.matched >= 1 && m.score >= 2.5 && m.n <= 2));
     if (accept) {
       Object.assign(s, { s: m.s, a1: m.a1, s2: m.s2, a2: m.a2, start: m.start, end: m.end, q: +m.quality.toFixed(2) });
       s.kind = m.s === 1 && m.s2 === 1 ? 'fatiha' : 'quran';
@@ -164,7 +165,7 @@ export function labelSegments(segs, db, peakEnergy = 1) {
       if (m.end <= FATIHA_END) afterBreak = false; else afterBreak = false;
     } else {
       const quiet = (s.energy || 0) / peakEnergy < 0.12;
-      s.kind = !text.trim() || dur < 1.2 || quiet ? 'noise' : 'unknown';
+      s.kind = !text.trim() || dur < 1.2 || quiet || s.halluc ? 'noise' : 'unknown';
     }
   }
   // البسملة: تُلحق بالفاتحة أو بالسورة التالية
@@ -211,7 +212,27 @@ export function keepFn(opts) {
   };
 }
 
-function prepared(segments, opts) {
+// تنظيف النص من التكرار الآلي الذي ينتجه النموذج على الضجيج أو الموسيقى
+export function cleanText(text) {
+  let w = String(text || '').replace(/[.،,؟?!…]+/g, ' ').split(/\s+/).filter(Boolean);
+  const before = w.length;
+  for (let n = 1; n <= 4; n++) {
+    const out = [];
+    for (let i = 0; i < w.length; ) {
+      const g = w.slice(i, i + n).join(' ');
+      let r = 1;
+      while (i + (r + 1) * n <= w.length && w.slice(i + r * n, i + (r + 1) * n).join(' ') === g) r++;
+      if (r >= 3) { out.push(...w.slice(i, i + n)); i += r * n; }
+      else { out.push(w[i]); i++; }
+    }
+    w = out;
+  }
+  const uniq = new Set(w).size;
+  const halluc = before >= 6 && (w.length / before < 0.6 || uniq / Math.max(1, w.length) < 0.35);
+  return { text: w.join(' '), halluc };
+}
+
+export function prepared(segments, opts) {
   return segments.map((s) => ({ ...s, cut: opts.fixMistakes && s.mistake === 'partial' && s.keep !== true ? s.cutAt : null }));
 }
 

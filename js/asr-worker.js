@@ -43,11 +43,14 @@ async function gpuInfo() {
 }
 
 async function transcribe(audio) {
+  // حدّ للنص حسب طول المقطع: يمنع "الهلوسة" المتكررة (نحن نحن نحن…) على الضجيج
+  const sec = audio.length / 16000;
+  const max_new_tokens = Math.max(16, Math.min(220, Math.ceil(sec * 9) + 12));
   if (useLang) {
-    try { return await asr(audio, { language: 'arabic', task: 'transcribe', max_new_tokens: 220, num_beams: 1 }); }
+    try { return await asr(audio, { language: 'arabic', task: 'transcribe', max_new_tokens, num_beams: 1 }); }
     catch (err) { useLang = false; } // بعض النماذج المدرَّبة لا تقبل تحديد اللغة
   }
-  return asr(audio, { max_new_tokens: 220, num_beams: 1 });
+  return asr(audio, { max_new_tokens, num_beams: 1 });
 }
 
 async function load(engine, pref, preferKey) {

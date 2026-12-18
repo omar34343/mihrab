@@ -336,6 +336,7 @@ async function viewReciter(id) {
       <div class="stats"><span>${arNum(list.length)} تلاوة</span><span>${arNum(surahs.size)} سورة</span><span>${fmtTime(total)}</span></div></div>
     <div class="actions">
       <button class="btn primary" id="playAll" ${list.length ? '' : 'disabled'}>${icon('play', 18)} تشغيل الكل</button>
+      <button class="btn" id="exportR" ${list.length ? '' : 'disabled'}>${icon('download', 18)} تصدير المصحف</button>
       <button class="btn" id="renameR">${icon('edit', 18)} تعديل الاسم</button>
       <button class="btn danger" id="delR">${icon('trash', 18)}</button>
     </div>
@@ -351,6 +352,7 @@ async function viewReciter(id) {
       <button class="round-btn ${player.isCurrent(x.id) && player.playing ? 'on' : ''}" data-act="play" aria-label="تشغيل">${icon(player.isCurrent(x.id) && player.playing ? 'pause' : 'play', 18)}</button>
     </div>`).join('')}</div>` : `<div class="empty"><h3>لا توجد تلاوات لهذا القارئ</h3><p><a class="btn primary" href="#/upload">${icon('upload', 18)} رفع تلاوة</a></p></div>`}`;
   $('#playAll').onclick = () => playFrom(list, list[0].id);
+  $('#exportR').onclick = () => openExport(r, list);
   $('#renameR').onclick = async () => {
     const n = prompt('الاسم الجديد', r.name);
     if (!n?.trim()) return;
@@ -963,6 +965,57 @@ function renderTab() {
       closeModal();
     };
   }
+}
+
+// ——— تصدير المصحف مرتّباً بالسور ———
+async function openExport(reciter, list) {
+  const { coverage, exportMushaf } = await import('./export.js');
+  let cov;
+  try { cov = coverage(list); } catch (err) { console.error(err); return toast('تعذّر تحليل التلاوات: ' + err.message, true); }
+  const full = cov.filter((c) => c.status === 'full').length, partial = cov.filter((c) => c.status === 'partial').length;
+  const back = document.createElement('div');
+  back.className = 'modal-back';
+  back.innerHTML = `<div class="modal" style="width:min(760px,100%)"><div class="tab-body">
+    <div class="row" style="justify-content:space-between;align-items:flex-start"><div><div class="eyebrow">${icon('download', 15)} ${esc(reciter.name)}</div>
+      <h2 style="font-family:var(--display);font-size:28px;margin:2px 0 4px">تصدير المصحف مرتّباً بالسور</h2>
+      <p class="muted" style="margin:0">تُقص كل تلاوة عند حدود السور، وتُجمع أجزاء السورة الواحدة من كل التلاوات بالترتيب.</p></div>
+      <button class="icon-btn" id="exClose">${icon('close', 22)}</button></div>
+    <div class="stat-row" style="margin:16px 0"><div class="stat"><b>${arNum(full)}</b><span>سورة كاملة</span></div><div class="stat"><b>${arNum(partial)}</b><span>سورة ناقصة</span></div><div class="stat"><b>${arNum(114 - full - partial)}</b><span>لم تُسجَّل</span></div></div>
+    <div class="surah-grid">${cov.map((c) => `<span class="sg ${c.status}" title="${esc(c.name)}${c.missing.length && c.status !== 'none' ? ' — ناقص: ' + c.missing.slice(0, 12).map(arNum).join('، ') + (c.missing.length > 12 ? '…' : '') : ''}">${arNum(c.s)}</span>`).join('')}</div>
+    <div class="legend" style="margin:8px 0 16px"><span style="--c:var(--green)">كاملة</span><span style="--c:var(--gold)">ناقصة (مرّر المؤشر لرؤية الآيات الناقصة)</span><span style="--c:var(--surface3)">لم تُسجَّل</span></div>
+    ${partial ? `<details class="missing-box"><summary>الآيات الناقصة (${arNum(partial)} سورة)</summary>${cov.filter((c) => c.status === 'partial').map((c) => `<div><b>${esc(c.name)}:</b> ${c.missing.length > 25 ? `${arNum(c.missing.length)} آية` : c.missing.map(arNum).join('، ')}</div>`).join('')}</details>` : ''}
+    <div class="stack" style="margin-top:14px">
+      <label class="engine-opt on"><input type="radio" name="exMode" value="zip" checked><span><b>ملف لكل سورة (ZIP)</b><small>001 الفاتحة.mp3، 002 البقرة.mp3 … مرتبة حسب المصحف</small></span></label>
+      <label class="engine-opt"><input type="radio" name="exMode" value="single"><span><b>ملف واحد للمصحف كاملاً</b><small>كل السور متتابعة من الفاتحة إلى الناس في ملف MP3 واحد</small></span></label>
+      <label class="toggle" style="border:0"><span class="tx"><b>تضمين السور الناقصة</b><small>تُصدَّر بما سُجّل منها ويُكتب «(ناقصة)» في اسم الملف</small></span><span class="switch"><input type="checkbox" id="exPartial" checked><i></i></span></label>
+      <button class="btn primary" id="exGo" style="height:50px" ${full + partial ? '' : 'disabled'}>${icon('download', 19)} بدء التصدير</button>
+      <div class="bar hidden" id="exBar"><i></i></div><div class="upload-status" id="exStatus"></div>
+      <p class="muted" style="font-size:12.5px;margin:0">يتم التصدير داخل متصفحك. للختمة الكاملة يُفضَّل استخدام الكمبيوتر.</p>
+    </div></div></div>`;
+  document.body.appendChild(back);
+  let busy = false;
+  const close = () => { if (!busy || confirm('إيقاف التصدير؟')) { back.remove(); busy = false; } };
+  $('#exClose', back).onclick = close;
+  back.addEventListener('click', (e) => { if (e.target === back) close(); });
+  back.addEventListener('change', (e) => { if (e.target.name === 'exMode') $$('.engine-opt', back).forEach((x) => x.classList.toggle('on', x.contains(e.target))); });
+  $('#exGo', back).onclick = async () => {
+    const btn = $('#exGo', back), bar = $('#exBar', back), st = $('#exStatus', back);
+    btn.disabled = true; bar.classList.remove('hidden'); busy = true; st.className = 'upload-status';
+    try {
+      const res = await exportMushaf(list, { mode: $('input[name=exMode]:checked', back).value, includePartial: $('#exPartial', back).checked, reciterName: reciter.name }, (u) => {
+        if (!back.isConnected) throw new Error('أُلغي التصدير');
+        bar.firstElementChild.style.width = Math.round(u.p * 100) + '%';
+        st.textContent = u.n ? `(${arNum(u.k + 1)}/${arNum(u.n)}) ${u.label}` : u.label;
+      });
+      const a = document.createElement('a'); a.href = URL.createObjectURL(res.blob); a.download = res.name; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      st.className = 'upload-status'; st.innerHTML = `${icon('check', 16)} تم تصدير ${arNum(res.count)} سورة (${fmtBytes(res.blob.size)}) — بدأ التنزيل.`;
+    } catch (err) {
+      console.error(err);
+      st.className = 'upload-status err'; st.textContent = 'تعذّر التصدير: ' + cloud.errText(err);
+    }
+    busy = false; btn.disabled = false;
+  };
 }
 
 function pickCover(rec) {
