@@ -338,7 +338,8 @@ select.input { appearance: none; background-image: url("data:image/svg+xml,%3Csv
 .modal-title-input:hover, .modal-title-input:focus { border-bottom-color: var(--line); }
 .modal-nick-input { font-family: var(--display); font-size: 19px; color: var(--gold2); background: transparent; border: 0; outline: none; width: 100%; padding: 0; }
 .modal-nick-input::placeholder { color: var(--faint); }
-.modal-close { position: absolute; top: 14px; inset-inline-end: 14px; }
+.modal-actions { position: absolute; top: 14px; inset-inline-end: 14px; display: flex; gap: 2px; }
+.modal-actions #mDel:hover { color: var(--red); }
 .modal-info { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding-inline-end: 34px; }
 .modal-sub { color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; font-size: 14px; }
 .modal-sub select { background: transparent; border: 0; color: var(--text); font-weight: 600; padding: 0; cursor: pointer; }
@@ -455,3 +456,15 @@ body.no-nav { --nav-h: 0px; }
 .cov-bar { position: relative; height: 16px; border-radius: 8px; background: var(--bg2); border: 1px solid var(--line2); overflow: hidden; margin-top: 10px; }
 .cov-bar i { position: absolute; top: 2px; bottom: 2px; border-radius: 5px; background: linear-gradient(90deg, var(--gold), var(--gold2)); opacity: .85; }
 .eyebrow a { display: inline-flex; gap: 6px; align-items: center; }
+
+/* القص اليدوي */
+.ed-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+.ed-sep { width: 1px; height: 24px; background: var(--line2); margin: 0 4px; }
+.ed-scroll { overflow-x: auto; border: 1px solid var(--line2); border-radius: 14px; background: var(--bg2); direction: ltr; }
+.ed-wave { display: block; cursor: crosshair; touch-action: none; }
+.ed-info { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; font-size: 13.5px; }
+.ed-num { width: 92px; height: 36px; display: inline-block; direction: ltr; text-align: center; }
+.ed-help { font-size: 12.5px; margin: 8px 0 12px; }
+.row-del { width: 34px; height: 34px; opacity: .45; }
+.pl-row:hover .row-del { opacity: 1; }
+.row-del:hover { color: var(--red); }

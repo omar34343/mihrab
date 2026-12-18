@@ -4,6 +4,7 @@ import * as cloud from './cloud.js';
 import { loadQuran, SURAH_NAMES, arNum, ayahCount } from './quran.js';
 import { coverSVG, avatarSVG, hashCode } from './cover.js';
 import { posterSVG, posterPNG } from './poster.js';
+import { mountEditor, remapTimes } from './editor.js';
 import { player, drawWave, bindSeek } from './player.js';
 import { analyze, renderRecitation, summarize, autoTitle, keepFn, DEFAULT_OPTS, ENGINES, KIND_LABELS, warmup, primaryOf } from './engine.js';
 import { decodeToMono, fmtTime, WORK_RATE, encodeMp3 } from './audio.js';
@@ -397,7 +398,8 @@ async function viewReciter(id) {
       <div style="min-width:0"><div class="pl-title">${esc(x.title)}${effRange(x) ? ` <span class="range-badge">${rangeText(effRange(x))}</span>` : ''}</div>
         <div class="pl-sub">${x.nickname ? `<span style="color:var(--gold2);font-family:var(--display);font-size:14px">${esc(x.nickname)}</span>` : ''}${(x.maqamat || []).map((m) => `<span class="tag maqam">${esc(m)}</span>`).join('')}</div></div>
       <div class="pl-dur">${fmtTime(x.duration)}</div>
-      <button class="round-btn ${player.isCurrent(x.id) && player.playing ? 'on' : ''}" data-act="play" aria-label="تشغيل">${icon(player.isCurrent(x.id) && player.playing ? 'pause' : 'play', 18)}</button>
+      <div class="row" style="gap:6px;flex-wrap:nowrap"><button class="icon-btn row-del" data-act="del" title="حذف التسجيل">${icon('trash', 17)}</button>
+      <button class="round-btn ${player.isCurrent(x.id) && player.playing ? 'on' : ''}" data-act="play" aria-label="تشغيل">${icon(player.isCurrent(x.id) && player.playing ? 'pause' : 'play', 18)}</button></div>
     </div>`).join('')}</div>` : `<div class="empty"><h3>لا توجد تلاوات لهذا القارئ</h3><p><a class="btn primary" href="#/upload">${icon('upload', 18)} رفع تلاوة</a></p></div>`}`;
   $('#playAll').onclick = () => playFrom(list, list[0].id);
   $('#exportR').onclick = () => openExport(r, list);
@@ -435,6 +437,7 @@ async function viewReciter(id) {
     const b = e.target.closest('[data-act]'), row = e.target.closest('.pl-row');
     if (!row) return;
     if (b?.dataset.act === 'open') return openModal(row.dataset.id);
+    if (b?.dataset.act === 'del') { const x = S.recs.find((y) => y.id === row.dataset.id); if (x) confirmDelete(x); return; }
     playFrom(list, row.dataset.id);
   });
 }
@@ -796,11 +799,13 @@ async function openModal(id) {
           </div>
         </div>
       </div>
-      <button class="icon-btn modal-close" id="mClose" aria-label="إغلاق">${icon('close', 22)}</button>
+      <div class="modal-actions"><button class="icon-btn" id="mDel" title="حذف التسجيل" aria-label="حذف التسجيل">${icon('trash', 20)}</button>
+      <button class="icon-btn" id="mClose" aria-label="إغلاق">${icon('close', 22)}</button></div>
     </div>
     <div class="tabs" id="mTabs">
       <button data-tab="meta" class="on">${icon('tag', 17)} التصنيف</button>
-      <button data-tab="trim">${icon('scissors', 17)} القص والمعالجة</button>
+      <button data-tab="manual">${icon('wave', 17)} قص يدوي</button>
+      <button data-tab="trim">${icon('scissors', 17)} القص التلقائي</button>
       <button data-tab="info">${icon('info', 17)} الملف</button>
     </div>
     <div class="tab-body" id="mBody"></div>
@@ -874,8 +879,10 @@ async function openModal(id) {
   $('#mFwd').onclick = () => player.isCurrent(rec.id) && player.skip(10);
   $('#mSpeed').onclick = (e) => { const b = e.target.closest('[data-r]'); if (b) player.setRate(+b.dataset.r); };
 
+  $('#mDel').onclick = () => confirmDelete(rec);
   $('#mTabs').onclick = (e) => {
     const b = e.target.closest('[data-tab]'); if (!b) return;
+    modalState.editor?.destroy(); modalState.editor = null;
     modalState.tab = b.dataset.tab;
     $$('#mTabs button').forEach((x) => x.classList.toggle('on', x === b));
     renderTab();
@@ -887,12 +894,70 @@ const waveColors = () => (document.documentElement.dataset.theme === 'light' ? {
 function escClose(e) { if (e.key === 'Escape') closeModal(); }
 function closeModal() {
   if (!modalState) return;
+  modalState.editor?.destroy();
   modalState.back.remove();
   document.body.style.overflow = '';
   document.removeEventListener('keydown', escClose);
   previewSrc?.stop();
   modalState = null;
   route();
+}
+
+// حذف تسجيل مع تأكيد (من النافذة أو القوائم)
+async function confirmDelete(rec) {
+  if (!confirm(`حذف «${rec.title}» نهائياً؟\nسيُحذف التسجيل وملفاته من السحابة، ولا يمكن التراجع.`)) return false;
+  try { await cloud.deleteRecitationCloud(rec); }
+  catch (err) { toast('تعذّر الحذف: ' + cloud.errText(err), true); return false; }
+  player.stopIf(rec.id);
+  S.recs = S.recs.filter((r) => r.id !== rec.id);
+  toast('حُذف التسجيل');
+  if (modalState?.rec.id === rec.id) closeModal(); else route(false);
+  return true;
+}
+
+// القص اليدوي على التلاوة المعالجة
+async function renderManual(body, rec) {
+  body.innerHTML = `<div class="loading-screen" style="min-height:200px">${icon('wave', 26)}<span>جارٍ تحميل الموجة…</span></div>`;
+  let src;
+  try {
+    const b = await cloud.getFile(rec, 'out');
+    if (!b) throw new Error('ملف التلاوة غير موجود');
+    src = await decodeToMono(b, WORK_RATE);
+  } catch (err) { body.innerHTML = `<div class="note warn">${icon('alert', 18)}<div>تعذّر تحميل التلاوة: ${esc(cloud.errText(err))}</div></div>`; return; }
+  if (!modalState || modalState.rec !== rec || modalState.tab !== 'manual') return;
+  body.innerHTML = `<div class="editor"></div>`;
+  modalState.editor = mountEditor(body.firstElementChild, {
+    src,
+    onSave: async (pcm, kept, progress) => {
+      if (pcm.length < WORK_RATE * 0.5) throw new Error('التلاوة بعد القص قصيرة جداً');
+      progress(0.05, 'جارٍ ضغط الصوت…');
+      const { computePeaks } = await import('./audio.js');
+      const { outMap } = await import('./export.js');
+      const mp3 = await encodeMp3(pcm, WORK_RATE, (p) => progress(0.05 + p * 0.45, 'جارٍ ضغط الصوت…'), 64);
+      // نقل أزمنة المقاطع إلى الخط الزمني الجديد (لتبقى صفحة السورة والتصدير صحيحة)
+      const map = rec.merged || rec.edited ? new Map(rec.segments.map((x) => [x.i, [x.t0, x.t1]])) : outMap(rec);
+      const segments = [];
+      for (const x of rec.segments) {
+        const pos = map.get(x.i); if (!pos) continue;
+        let a = remapTimes(kept, pos[0]), b = remapTimes(kept, pos[1]);
+        if (a == null && b == null) continue; // المقطع حُذف بالكامل
+        if (a == null) a = remapTimes(kept, kept.find(([k0]) => k0 >= pos[0])?.[0] ?? pos[1]) ?? b;
+        if (b == null) b = remapTimes(kept, [...kept].reverse().find(([, k1]) => k1 <= pos[1])?.[1] ?? pos[0]) ?? a;
+        if (b - a < 0.05) continue;
+        segments.push({ ...x, t0: +a.toFixed(3), t1: +b.toFixed(3), keep: true, cutAt: null });
+      }
+      const next = { ...rec, files: { ...(rec.files || {}) }, segments, edited: true,
+        baseSegments: rec.baseSegments || (rec.merged ? null : rec.segments),
+        duration: pcm.length / WORK_RATE, peaks: computePeaks(pcm), manualEditedAt: Date.now() };
+      if (!rec.merged && !rec.edited) next.origDurationBase = rec.origDuration;
+      next.origDuration = rec.merged || rec.edited ? rec.origDuration : rec.origDuration; // الأصل لا يتغير
+      await cloud.saveRecitationCloud(next, { out: mp3 }, (p) => progress(0.5 + p * 0.5, `جارٍ الرفع ${Math.round(p * 100)}٪`));
+      player.stopIf(rec.id);
+      Object.assign(rec, next); normRec(rec);
+      modalState?.sync?.();
+      toast('حُفظ القص اليدوي');
+    },
+  });
 }
 
 function renderTab() {
@@ -998,12 +1063,16 @@ function renderTab() {
       if (!rec.files?.cover) $('#mCover').firstElementChild.outerHTML = coverHTML(rec);
       $$('#mPal .chip').forEach((x) => x.classList.toggle('on', x === c));
     };
+  } else if (tab === 'manual') {
+    renderManual(body, rec);
   } else if (tab === 'trim') {
     const opts = { ...DEFAULT_OPTS, ...rec.opts };
-    const segs = rec.segments.map((s) => ({ ...s }));
+    // بعد القص اليدوي نعيد المعالجة من المقاطع الأصلية
+    const segs = (rec.edited && rec.baseSegments ? rec.baseSegments : rec.segments).map((s) => ({ ...s }));
     modalState.draft = { opts, segs };
     body.innerHTML = `<div class="cols">
       <div class="stack">
+        ${rec.edited ? `<div class="note warn">${icon('alert', 18)}<div>عدّلت هذه التلاوة بالقص اليدوي. «إعادة المعالجة» هنا تبدأ من الملف الأصلي وتلغي القص اليدوي.</div></div>` : ''}
         <div><h3 style="margin:0 0 6px;display:flex;gap:8px;align-items:center">${icon('list', 18)} المقاطع</h3>
         <p class="hint muted" style="margin:0 0 6px;font-size:13px">أعد تحديد أي مقطع لاسترجاعه (الفاتحة، التكبيرة…) أو ألغِ تحديده لحذفه.</p>
         <div id="tl2">${timelineHTML(segs, opts, rec.origDuration)}</div></div>
@@ -1036,7 +1105,7 @@ function renderTab() {
           btn.innerHTML = `${icon('wave', 19)} ${u.stage === 'render' ? 'جارٍ القص والدمج…' : 'جارٍ الضغط…'}`;
         });
         const sum = summarize(segs, opts);
-        const next = { ...rec, files: { ...(rec.files || {}) }, segments: stripSegs(segs), opts: { ...opts }, duration: out.duration, peaks: out.peaks,
+        const next = { ...rec, files: { ...(rec.files || {}) }, segments: stripSegs(segs), opts: { ...opts }, duration: out.duration, peaks: out.peaks, edited: false, baseSegments: null,
           ranges: sum.ranges.filter((r) => r.kept), sortKey: sum.sortKey, primarySurah: sum.primarySurah };
         if (next.autoTitle) next.title = autoTitle(sum.ranges);
         await cloud.saveRecitationCloud(next, { out: out.blob }, (p) => {
@@ -1091,15 +1160,7 @@ function renderTab() {
         $('#mCover').firstElementChild.outerHTML = coverHTML(rec); renderTab();
       } catch (err) { toast('تعذّرت إزالة الصورة: ' + cloud.errText(err), true); }
     });
-    $('#delRec').onclick = async () => {
-      if (!confirm(`حذف «${rec.title}» نهائياً من الأرشيف؟ لا يمكن التراجع.`)) return;
-      try { await cloud.deleteRecitationCloud(rec); }
-      catch (err) { return toast('تعذّر الحذف: ' + cloud.errText(err), true); }
-      player.stopIf(rec.id);
-      S.recs = S.recs.filter((r) => r.id !== rec.id);
-      toast('حُذفت التلاوة');
-      closeModal();
-    };
+    $('#delRec').onclick = () => confirmDelete(rec);
   }
 }
 
@@ -1134,13 +1195,15 @@ async function viewSurah(rid, sn) {
       <div style="min-width:0"><div class="pl-title">التسجيل ${arNum(i + 1)}: ${er ? rangeText(er) : 'نطاق غير محدد'}${x.merged ? ' <span class="range-badge">مدمج</span>' : ''}</div>
         <div class="pl-sub"><span>${esc(x.title)}</span>${x.nickname ? `<span style="color:var(--gold2)">${esc(x.nickname)}</span>` : ''}${(x.maqamat || []).map((m) => `<span class="tag maqam">${esc(m)}</span>`).join('')}</div></div>
       <div class="pl-dur">${fmtTime(x.duration)}</div>
-      <button class="round-btn" data-act="play">${icon(player.isCurrent(x.id) && player.playing ? 'pause' : 'play', 18)}</button>
+      <div class="row" style="gap:6px;flex-wrap:nowrap"><button class="icon-btn row-del" data-act="del" title="حذف التسجيل">${icon('trash', 17)}</button>
+      <button class="round-btn" data-act="play">${icon(player.isCurrent(x.id) && player.playing ? 'pause' : 'play', 18)}</button></div>
     </div>`; }).join('')}</div>
   <p class="muted" style="font-size:13px;margin-top:12px">لتغيير نطاق أي تسجيل: افتحه ثم «الآيات في هذا التسجيل» في تبويب التصنيف.</p>`;
   $('#sPlay').onclick = () => playFrom(list, list[0].id);
   $('#pl').addEventListener('click', (e) => {
     const b = e.target.closest('[data-act]'), row = e.target.closest('.pl-row'); if (!row) return;
     if (b?.dataset.act === 'open') return openModal(row.dataset.id);
+    if (b?.dataset.act === 'del') { const x = S.recs.find((y) => y.id === row.dataset.id); if (x) confirmDelete(x); return; }
     playFrom(list, row.dataset.id);
   });
   $('#sMerge').onclick = () => mergeSurah(r, sn, list);

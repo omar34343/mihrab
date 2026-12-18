@@ -12,7 +12,7 @@ const FRAME = 192;                         // حجم إطار MP3 عند 24kHz �
 // موضع كل مقطع داخل الملف المعالج (يحاكي حسابات القص والدمج بدقة)
 export function outMap(rec) {
   // التسجيل المدمج: أزمنة المقاطع محفوظة مباشرة على الملف الناتج
-  if (rec.merged) return new Map(rec.segments.map((s) => [s.i, [s.t0, s.t1]]));
+  if (rec.merged || rec.edited) return new Map(rec.segments.map((s) => [s.i, [s.t0, s.t1]]));
   const opts = { ...DEFAULT_OPTS, ...rec.opts };
   const segs = prepared(rec.segments, opts);
   const plan = buildKeepPlan(segs, keepFn(opts), opts, rec.origDuration);
