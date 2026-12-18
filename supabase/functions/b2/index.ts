@@ -14,8 +14,8 @@ const json = (body: unknown, status = 200) =>
 
 const KEY_ID = Deno.env.get("B2_KEY_ID") ?? "";
 const APP_KEY = Deno.env.get("B2_APP_KEY") ?? "";
-const BUCKET = Deno.env.get("B2_BUCKET") ?? "";
-let ENDPOINT = (Deno.env.get("B2_ENDPOINT") ?? "").trim().replace(/\/+$/, "");
+const BUCKET = Deno.env.get("B2_BUCKET") || "mihrab-omar34343";
+let ENDPOINT = (Deno.env.get("B2_ENDPOINT") || "s3.us-east-005.backblazeb2.com").trim().replace(/\/+$/, "");
 if (ENDPOINT && !ENDPOINT.startsWith("http")) ENDPOINT = "https://" + ENDPOINT;
 const REGION = ENDPOINT.match(/s3\.([a-z0-9-]+)\.backblazeb2\.com/)?.[1] ?? "us-east-1";
 const configured = !!(KEY_ID && APP_KEY && BUCKET && ENDPOINT);
