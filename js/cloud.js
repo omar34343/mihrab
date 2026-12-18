@@ -98,6 +98,44 @@ export async function saveRecMeta(rec) {
   must(await sb.from('recitations').upsert(recToRow(rec)));
 }
 
+// ——— Backblaze B2 عبر دالة التوقيع (Edge Function) ———
+let B2 = null;
+async function fn(body) {
+  const tk = await token();
+  let r;
+  try {
+    r = await fetch(`${URL_}/functions/v1/b2`, { method: 'POST', headers: { Authorization: 'Bearer ' + tk, apikey: KEY_, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  } catch { throw new Error('تعذّر الاتصال بدالة التخزين — تحقّق من الإنترنت'); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || (j.detail ? `B2: ${j.detail}` : `خطأ في دالة التخزين (HTTP ${r.status})`));
+  return j;
+}
+export async function checkB2() { try { B2 = await fn({ op: 'status' }); } catch { B2 = null; } return B2; }
+export const b2Info = () => B2;
+export const storageMode = () => (B2?.configured ? 'b2' : 'supabase');
+export const b2Setup = () => fn({ op: 'setup' });
+
+function xhrUpload(method, url, blob, headers, onProgress, corsHint) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open(method, url);
+    for (const [k, v] of Object.entries(headers)) x.setRequestHeader(k, v);
+    x.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded / e.total);
+    x.onload = () => {
+      if (x.status >= 200 && x.status < 300) return resolve();
+      let msg = x.responseText;
+      try { const j = JSON.parse(x.responseText); msg = j.message || j.error || msg; } catch {}
+      const code = msg.match?.(/<Code>([^<]+)<\/Code>/)?.[1];
+      const m2 = msg.match?.(/<Message>([^<]+)<\/Message>/)?.[1];
+      if (code) msg = `${code}${m2 ? ': ' + m2 : ''}`;
+      if (x.status === 413) msg = 'Payload too large';
+      reject(new Error(errText(msg) + ` (HTTP ${x.status})`));
+    };
+    x.onerror = () => reject(new Error(corsHint && navigator.onLine ? 'رفض خادم التخزين الرفع من المتصفح — من الإعدادات اضغط «تفعيل الرفع المباشر» ثم أعد المحاولة' : 'تعذّر الاتصال بالخادم أثناء رفع الملف — تحقّق من الإنترنت'));
+    x.send(blob);
+  });
+}
+
 // ——— الملفات (رفع مع نسبة تقدّم) ———
 const extOf = (name = '', type = '') => (name.match(/\.([a-z0-9]{2,5})$/i)?.[1] || type.split('/')[1] || 'bin').toLowerCase();
 export const filePath = (recId, kind, ext) => `${user.id}/${recId}/${kind}.${ext}`;
@@ -108,7 +146,11 @@ async function token() {
   return data.session.access_token;
 }
 
-export async function uploadFile(path, blob, onProgress) {
+export async function uploadFile(path, blob, onProgress, store = storageMode()) {
+  if (store === 'b2') {
+    const { url } = await fn({ op: 'put', path });
+    return xhrUpload('PUT', url, blob, { 'Content-Type': blob.type || 'application/octet-stream' }, onProgress, true);
+  }
   const tk = await token();
   await new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
@@ -140,23 +182,32 @@ export async function saveRecitationCloud(rec, files = {}, onProgress) {
   for (const [kind, blob] of jobs) {
     const ext = kind === 'out' ? 'mp3' : kind === 'cover' ? 'jpg' : extOf(blob.name, blob.type);
     const path = filePath(rec.id, kind, ext);
-    await uploadFile(path, blob, (p) => onProgress?.((done + p * blob.size) / total, kind));
+    const store = storageMode();
+    const old = rec.files[kind];
+    await uploadFile(path, blob, (p) => onProgress?.((done + p * blob.size) / total, kind), store);
     done += blob.size;
     const v = Date.now();
-    rec.files[kind] = { path, v, size: blob.size, type: blob.type || '' };
+    rec.files[kind] = { path, v, size: blob.size, type: blob.type || '', store };
+    // إن تغيّر مكان التخزين نحذف النسخة القديمة لاحقاً
+    if (old && (old.store || 'supabase') !== store) removeFile(old).catch(() => {});
     await cachePut(path, v, blob);
   }
   await saveRecMeta(rec);
   return rec;
 }
 
-export async function removeFile(path) {
-  if (!path) return;
-  must(await sb.storage.from(BUCKET).remove([path]));
+export async function removeFile(f) {
+  if (!f?.path) return;
+  if (f.store === 'b2') await fn({ op: 'delete', paths: [f.path] });
+  else must(await sb.storage.from(BUCKET).remove([f.path]));
 }
 export async function deleteRecitationCloud(rec) {
-  const paths = Object.values(rec.files || {}).filter(Boolean).map((f) => f.path);
-  if (paths.length) must(await sb.storage.from(BUCKET).remove(paths));
+  const files = Object.values(rec.files || {}).filter(Boolean);
+  const paths = files.map((f) => f.path);
+  const b2 = files.filter((f) => f.store === 'b2').map((f) => f.path);
+  const sbp = files.filter((f) => f.store !== 'b2').map((f) => f.path);
+  if (b2.length) await fn({ op: 'delete', paths: b2 });
+  if (sbp.length) must(await sb.storage.from(BUCKET).remove(sbp));
   must(await sb.from('recitations').delete().eq('id', rec.id));
   for (const p of paths) try { await db.del('blobs', 'c:' + p); } catch {}
 }
@@ -170,10 +221,21 @@ export async function getFile(rec, kind) {
     const c = await db.get('blobs', 'c:' + f.path);
     if (c && c.v === f.v) return c.blob;
   } catch {}
-  const tk = await token();
-  const r = await fetch(`${URL_}/storage/v1/object/authenticated/${BUCKET}/${f.path.split('/').map(encodeURIComponent).join('/')}`, {
-    headers: { Authorization: 'Bearer ' + tk, apikey: KEY_ },
-  });
+  let r;
+  try {
+    if (f.store === 'b2') {
+      const { url } = await fn({ op: 'get', path: f.path });
+      r = await fetch(url);
+    } else {
+      const tk = await token();
+      r = await fetch(`${URL_}/storage/v1/object/authenticated/${BUCKET}/${f.path.split('/').map(encodeURIComponent).join('/')}`, {
+        headers: { Authorization: 'Bearer ' + tk, apikey: KEY_ },
+      });
+    }
+  } catch (err) {
+    if (err.message?.startsWith('تعذّر') || err.message?.includes('B2')) throw err;
+    throw new Error(f.store === 'b2' ? 'رفض خادم التخزين التنزيل — من الإعدادات اضغط «تفعيل الرفع المباشر»' : 'تعذّر الاتصال بالخادم — تحقّق من الإنترنت');
+  }
   if (!r.ok) throw new Error(`تعذّر تنزيل الملف من السحابة (HTTP ${r.status})`);
   const blob = await r.blob();
   // لا نخزّن الأصل مؤقتاً لتوفير المساحة، فقط التلاوة المعالجة والغلاف

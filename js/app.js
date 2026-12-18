@@ -67,6 +67,7 @@ async function refreshFromCloud({ rerender = true } = {}) {
   S.sync = { ...S.sync, state: 'loading', error: null };
   updateSyncBadge();
   try {
+    if (!cloud.b2Info()) await cloud.checkB2();
     applyLists(await cloud.fetchAll());
     S.sync = { state: 'ok', error: null, at: Date.now() };
   } catch (err) {
@@ -670,7 +671,7 @@ async function saveJob() {
       fileName: job.file.name, fileSize: job.file.size, createdAt: Date.now(), engine: S.settings.engine,
     };
     if (job.recId) rec.id = job.recId; else job.recId = rec.id; // نفس المعرّف عند إعادة المحاولة
-    await cloud.saveRecitationCloud(rec, { orig: job.file, out: out.blob }, (p, kind) =>
+    await cloud.saveRecitationCloud(rec, { orig: S.settings.keepOriginal === false ? null : job.file, out: out.blob }, (p, kind) =>
       setP(0.3 + p * 0.68, `جارٍ الرفع إلى السحابة ${Math.round(p * 100)}٪ (${kind === 'orig' ? 'الملف الأصلي' : 'التلاوة المعالجة'})`));
     S.recs = S.recs.filter((r) => r.id !== rec.id);
     S.recs.push(rec);
@@ -861,7 +862,8 @@ function renderTab() {
         <div class="seg-list" id="segs2">${segListHTML(segs, opts)}</div>
       </div>
       <div><div id="opts2">${optsHTML(opts)}</div>
-        <button class="btn primary" id="reproc" style="width:100%;margin-top:14px;height:48px">${icon('restore', 19)} إعادة المعالجة والحفظ</button>
+        <button class="btn primary" id="reproc" style="width:100%;margin-top:14px;height:48px" ${rec.files?.orig ? '' : 'disabled'}>${icon('restore', 19)} إعادة المعالجة والحفظ</button>
+        ${rec.files?.orig ? '' : `<div class="note warn" style="margin-top:10px">${icon('alert', 18)}<div>لم يُحفظ الملف الأصلي لهذه التلاوة، لذا لا يمكن إعادة معالجتها.</div></div>`}
         <div class="bar hidden" id="rpBar" style="margin-top:10px"><i></i></div>
         <p class="muted" style="font-size:12.5px;margin-top:10px">تُعاد المعالجة من الملف الأصلي المحفوظ، دون إعادة التفريغ.</p></div>
     </div>`;
@@ -933,10 +935,10 @@ function renderTab() {
     $('#dlOrig').onclick = () => dl('orig', rec.fileName);
     $('#rmCover') && ($('#rmCover').onclick = async () => {
       try {
-        const path = rec.files.cover.path;
+        const old = rec.files.cover;
         const next = { ...rec, files: { ...rec.files, cover: null } };
         await cloud.saveRecMeta(next);
-        cloud.removeFile(path).catch(() => {});
+        cloud.removeFile(old).catch(() => {});
         rec.files = next.files;
         $('#mCover').firstElementChild.outerHTML = coverHTML(rec); renderTab();
       } catch (err) { toast('تعذّرت إزالة الصورة: ' + cloud.errText(err), true); }
@@ -1007,6 +1009,13 @@ async function viewSettings() {
           <button class="btn sm" id="syncNow">${icon('restore', 16)} مزامنة الآن</button>
           <button class="btn sm danger" id="signOut">${icon('close', 16)} تسجيل الخروج</button></div>
         <div id="legacyBox"></div></div>
+      <div class="panel"><h3>${icon('database', 18)} تخزين الملفات الصوتية</h3>
+        <div class="file-pill" style="margin-top:8px"><span style="color:var(--gold)">${icon(cloud.storageMode() === 'b2' ? 'check' : 'cloud', 22)}</span><div class="meta">
+          <div class="name" style="direction:rtl;text-align:right">${cloud.storageMode() === 'b2' ? `Backblaze B2 — ${esc(cloud.b2Info()?.bucket || '')}` : 'Supabase Storage (١ غيغابايت، ٥٠ ميغابايت للملف)'}</div>
+          <small>${cloud.storageMode() === 'b2' ? '١٠ غيغابايت مجاناً · منطقة ' + esc(cloud.b2Info()?.region || '') : 'Backblaze غير مُعدّ بعد — تُستخدم مساحة Supabase'}</small></div></div>
+        ${cloud.storageMode() === 'b2' ? `<div class="row" style="margin-top:12px"><button class="btn sm" id="b2Setup">${icon('check', 16)} تفعيل الرفع المباشر (CORS)</button><span class="muted" id="b2Msg" style="font-size:12.5px"></span></div>` : ''}
+        <label class="toggle" style="margin-top:6px"><span class="tic">${icon('file', 19)}</span><span class="tx"><b>حفظ الملف الأصلي في السحابة</b><small>يتيح إعادة المعالجة لاحقاً من أي جهاز. إيقافه يوفّر المساحة كثيراً (تُحفظ التلاوة المعالجة فقط).</small></span>
+          <span class="switch"><input type="checkbox" id="keepOrig" ${S.settings.keepOriginal === false ? '' : 'checked'}><i></i></span></label></div>
       <div class="panel"><h3>${icon('database', 18)} الذاكرة المؤقتة على هذا الجهاز</h3>
         <p class="hint">نسخة مؤقتة للعرض السريع والتشغيل دون إعادة تنزيل — مسحها لا يحذف شيئاً من السحابة.</p>
         <div class="stat-row"><div class="stat"><b>${fmtBytes(info.used)}</b><span>مستخدم</span></div><div class="stat"><b>${info.quota ? fmtBytes(info.quota) : '—'}</b><span>المتاح</span></div></div>
@@ -1060,6 +1069,12 @@ async function viewSettings() {
     toast('مُسحت الذاكرة المؤقتة'); refreshFromCloud();
   };
   renderLegacy();
+  $('#keepOrig').onchange = (e) => { S.settings.keepOriginal = e.target.checked; saveSettings(); };
+  $('#b2Setup') && ($('#b2Setup').onclick = async () => {
+    const m = $('#b2Msg'); m.textContent = 'جارٍ التفعيل…';
+    try { await cloud.b2Setup(); m.style.color = 'var(--green)'; m.textContent = 'تم — الرفع والتنزيل المباشر مفعّلان'; }
+    catch (err) { m.style.color = 'var(--red)'; m.textContent = 'فشل: ' + err.message; }
+  });
 }
 
 // ——— نقل التلاوات المحفوظة محلياً سابقاً إلى السحابة ———
